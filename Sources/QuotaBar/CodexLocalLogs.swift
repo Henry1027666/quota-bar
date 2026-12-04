@@ -95,6 +95,27 @@ enum CodexLocalLogs {
         }
     }
 
+    /// 全历史逐日 token 数，从最早有记录的日期铺到今天，中间无记录的日期补 0。
+    static func allDailyTokens(sessionsRoot: URL, now: Date = Date()) -> [DailyTokenUsage] {
+        let cal = Calendar(identifier: .gregorian)
+        let dayStart = cal.startOfDay(for: now)
+        var perDay: [String: Int] = [:]
+        for file in sessionFiles(sessionsRoot: sessionsRoot, since: "") {
+            for perHour in perHourTokens(file).values {
+                for (hourKey, tokens) in perHour {
+                    perDay[String(hourKey.prefix(10)), default: 0] += tokens
+                }
+            }
+        }
+        guard let firstKey = perDay.keys.min(),
+              let firstDay = dayFormatter.date(from: firstKey) else { return [] }
+        let days = (cal.dateComponents([.day], from: firstDay, to: dayStart).day ?? 0) + 1
+        return (0..<max(days, 0)).compactMap { offset in
+            guard let day = cal.date(byAdding: .day, value: offset, to: firstDay) else { return nil }
+            return DailyTokenUsage(day: day, tokens: perDay[dayFormatter.string(from: day)] ?? 0)
+        }
+    }
+
     /// 某天（默认今天）的逐小时 token 用量；今天只返回到当前小时，历史日期返回完整 24 小时。
     static func hourlyTokens(sessionsRoot: URL, on day: Date = Date(), now: Date = Date()) -> [HourlyTokenUsage] {
         let perHour = hourlyTotals(sessionsRoot: sessionsRoot, on: day)

@@ -106,3 +106,20 @@ import Testing
         }
     }
 }
+
+@Test func weeklyAndMonthlyBarLabelsShowBothDateBoundaries() throws {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.firstWeekday = 2
+    calendar.timeZone = try #require(TimeZone(secondsFromGMT: 0))
+    let date = try #require(calendar.date(from: DateComponents(year: 2024, month: 2, day: 29)))
+    let format = Date.FormatStyle(date: .abbreviated, time: .omitted, calendar: calendar,
+                                  timeZone: calendar.timeZone)
+    let weekStart = try #require(calendar.date(from: DateComponents(year: 2024, month: 2, day: 26)))
+    let weekEnd = try #require(calendar.date(from: DateComponents(year: 2024, month: 3, day: 3)))
+    let monthStart = try #require(calendar.date(from: DateComponents(year: 2024, month: 2, day: 1)))
+
+    #expect(activityDateRange(startingAt: date, unit: .weekOfYear, calendar: calendar)
+            == "\(weekStart.formatted(format)) – \(weekEnd.formatted(format))")
+    #expect(activityDateRange(startingAt: date, unit: .month, calendar: calendar)
+            == "\(monthStart.formatted(format)) – \(date.formatted(format))")
+}

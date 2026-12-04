@@ -1,276 +1,722 @@
 import AppKit
+import Charts
+import ServiceManagement
 import SwiftUI
 
-/// 透明毛玻璃背景：behindWindow 混合模式让面板真正透出并模糊桌面，
-/// hudWindow 材质比 ultraThinMaterial 更轻更透（菜单栏 HUD 同款质感）。
-private struct VisualEffectBackground: NSViewRepresentable {
-    var material: NSVisualEffectView.Material = .hudWindow
-    var blendingMode: NSVisualEffectView.BlendingMode = .behindWindow
-    var opacity: Double = 1.0
-
-    func makeNSView(context: Context) -> NSVisualEffectView {
-        let view = NSVisualEffectView()
-        apply(to: view)
-        return view
-    }
-
-    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
-        apply(to: nsView)
-    }
-
-    private func apply(to view: NSVisualEffectView) {
-        view.material = material
-        view.blendingMode = blendingMode
-        view.state = .active
-        view.isEmphasized = true
-        view.alphaValue = opacity
-    }
-}
-
-/// 弹层：顶部为今日/近7天/近30天 token 总用量（纯展示），下方为厂商卡片
-/// （完整配额窗口进度条 + 余额行，不含图表）。图表与历史明细在主窗口查看，
-/// 点击卡片或底部「打开详情」跳转。
 struct DashboardView: View {
+    static let panelSize = CGSize(width: 496, height: 624)
+    static let settingsSize = CGSize(width: panelSize.width, height: 332)
+    private static let panelInset: CGFloat = 16
+
     @ObservedObject var store: QuotaStore
-    @State private var refreshHovered = false
-    @State private var detailsHovered = false
-    /// 内容高度变化回调：AppDelegate 据此更新 popover 尺寸，实现窗口随条目自适应。
-    var onContentHeightChange: ((CGFloat) -> Void)?
-    /// 打开主窗口回调：nil 打开总览页，否则定位到对应厂商详情页。
-    var onOpenMainWindow: ((ProviderKind?) -> Void)?
+    private let onResize: (CGSize) -> Void
+    @State private var selection: ProviderKind?
+    @State private var period: TrendPeriod = .all
+    @State private var showSettings = false
+    @State private var hoveredKind: ProviderKind?
+    @State private var headerHeight: CGFloat?
+    @State private var contentHeight: CGFloat?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    /// 卡片列表区（ScrollView）最大高度：条目再多也不超过此高度，超出滚动。
-    static let maxContentHeight: CGFloat = 560
+    init(
+        store: QuotaStore,
+        initialSelection: ProviderKind? = nil,
+        initialShowSettings: Bool = false,
+        onResize: @escaping (CGSize) -> Void = { _ in }
+    ) {
+        self.store = store
+        self.onResize = onResize
+        _selection = State(initialValue: initialSelection)
+        _showSettings = State(initialValue: initialShowSettings)
+    }
 
-    private var sortedKinds: [ProviderKind] {
+    private var visibleKinds: [ProviderKind] {
         sortedVisibleKinds(states: store.states)
     }
 
-    var body: some View {
-        VStack(spacing: 0) {
-            summarySection
+    private var selectedKind: ProviderKind? {
+        selection.flatMap { visibleKinds.contains($0) ? $0 : nil }
+    }
 
-            ScrollView {
-                LazyVStack(spacing: 8) {
-                    ForEach(sortedKinds) { kind in
-                        ProviderRowView(kind: kind, state: store.states[kind] ?? .loading) {
-                            onOpenMainWindow?(kind)
+    private var dashboardSize: CGSize {
+        guard let headerHeight, let contentHeight else { return Self.panelSize }
+        let height = min(Self.panelSize.height, ceil(headerHeight + contentHeight + 2 * Self.panelInset))
+        return CGSize(width: Self.panelSize.width, height: height)
+    }
+
+    var body: some View {
+        ZStack {
+            if showSettings {
+                SettingsView(store: store, onDone: { setSettings(false) })
+                    .transition(reduceMotion ? .identity : .opacity)
+            } else {
+                VStack(spacing: 0) {
+                    header
+                        .padding(.bottom, 12)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
+                            headerHeight = $0
+                        }
+
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            VStack(spacing: 10) {
+                                if let kind = selectedKind {
+                                    providerContent(kind)
+                                    activity(kinds: [kind])
+                                } else if visibleKinds.isEmpty {
+                                    ContentUnavailableView(
+                                        "未发现可用厂商",
+                                        systemImage: "chart.bar.xaxis",
+                                        description: Text("登录 Codex、Kimi Code 或 DeepSeek Harness。")
+                                    )
+                                } else {
+                                    overview
+                                    activity(kinds: visibleKinds)
+                                }
+                            }
+                            .id(selectedKind)
+                            .transition(reduceMotion ? .identity : .opacity)
+                        }
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
+                            contentHeight = $0
                         }
                     }
+                    .scrollIndicators(.never, axes: .vertical)
+                    .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
+                    .defaultScrollAnchor(.top)
                 }
-                .padding(.vertical, 8)
+                .transition(reduceMotion ? .identity : .opacity)
             }
-            .scrollIndicators(.hidden)
-            .frame(maxHeight: Self.maxContentHeight)
-
-            Divider().opacity(0.35)
-            footer
         }
-        .padding(.horizontal, 14)
-        .padding(.top, 24)
-        .padding(.bottom, 14)
-        .frame(width: 350)
-        .background(VisualEffectBackground(opacity: 0.7))
-        .background(
-            GeometryReader { geo in
-                Color.clear
-                    .onAppear { onContentHeightChange?(geo.size.height) }
-                    .onChange(of: geo.size.height) { _, newHeight in
-                        onContentHeightChange?(newHeight)
-                    }
-            }
-        )
-        .fixedSize(horizontal: false, vertical: true)
+        .padding(Self.panelInset)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: showSettings)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task { await store.refresh() }
+        .onChange(of: dashboardSize) { _, size in
+            if !showSettings { onResize(size) }
+        }
+        .onChange(of: visibleKinds) { _, kinds in
+            if let selection, !kinds.contains(selection) { self.selection = nil }
+        }
     }
 
-    // MARK: - 顶部总用量（纯展示，图表在主窗口总览页）
+    private func setSettings(_ presented: Bool) {
+        showSettings = presented
+        onResize(presented ? Self.settingsSize : dashboardSize)
+    }
+
+    private func select(_ kind: ProviderKind?) {
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) {
+            selection = kind
+        }
+    }
+
+    private var header: some View {
+        GlassEffectContainer(spacing: 0) {
+            HStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    tab("汇总", kind: nil)
+                    ForEach(visibleKinds) { kind in
+                        tab(kind.name, kind: kind)
+                    }
+                }
+                .buttonBorderShape(.capsule)
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("厂商导航")
+
+                Spacer(minLength: 0)
+                panelActions
+            }
+        }
+    }
 
     @ViewBuilder
-    private var summarySection: some View {
-        if let deltas = tokenDeltas(kinds: sortedKinds, states: store.states) {
-            HStack(spacing: 4) {
-                summaryStat(title: "今日用量", value: deltas.today)
-                summaryStat(title: "近7天用量", value: deltas.last7)
-                summaryStat(title: "近30天用量", value: deltas.last30)
+    private func tab(_ title: String, kind: ProviderKind?) -> some View {
+        let selected = selectedKind == kind
+        let button = Button {
+            select(kind)
+        } label: {
+            HStack(spacing: 5) {
+                if let kind {
+                    ProviderLogo(kind: kind)
+                }
+                Text(title)
+                    .lineLimit(1)
             }
-            .padding(.bottom, 6)
+            .font(.callout.weight(selected ? .semibold : .medium))
+        }
+        .accessibilityAddTraits(selected ? .isSelected : [])
 
-            Divider().opacity(0.35)
+        if selected {
+            button.buttonStyle(.glassProminent)
+        } else {
+            button.buttonStyle(.glass)
         }
     }
 
-    private func summaryStat(title: String, value: Int) -> some View {
-        VStack(spacing: 2) {
-            Text(value.formatted(.number.notation(.compactName)))
-                .font(.system(size: 15, weight: .semibold))
-                .monospacedDigit()
-            Text(title)
-                .font(.caption2)
+    private var overview: some View {
+        VStack(spacing: 10) {
+            TokenSummaryCard(kinds: visibleKinds, states: store.states)
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("厂商用量").font(.headline)
+                ForEach(visibleKinds) { kind in
+                    Button {
+                        select(kind)
+                    } label: {
+                        HStack(spacing: 10) {
+                            ProviderLogo(kind: kind)
+                            Text(kind.name)
+                                .font(.callout.weight(.medium))
+                            Spacer()
+                            providerStatus(kind)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Image(systemName: "chevron.right")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(minHeight: 32)
+                        .padding(.horizontal, 8)
+                        .background(
+                            hoveredKind == kind ? Color.primary.opacity(0.055) : .clear,
+                            in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        )
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .onHover { hovering in
+                        hoveredKind = hovering ? kind : nil
+                    }
+                    if kind != visibleKinds.last { Divider() }
+                }
+            }
+            .dashboardCard()
+            .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: hoveredKind)
+        }
+    }
+
+    @ViewBuilder
+    private func providerStatus(_ kind: ProviderKind) -> some View {
+        switch store.states[kind] {
+        case .ready(let snapshot):
+            if !snapshot.windows.isEmpty {
+                let preferred = snapshot.windows.filter { $0.title == "5 小时" || $0.title == "周限额" }
+                let windows = preferred.isEmpty ? snapshot.windows : preferred
+                HStack(spacing: 10) {
+                    ForEach(windows.prefix(2)) { window in
+                        QuotaRow(window: window, tint: kind.tint, compact: true)
+                    }
+                }
+                .frame(width: 214)
+            } else if let balance = snapshot.balances.first(where: { $0.label == "API 余额" }) {
+                Text(balanceText(balance)).monospacedDigit()
+            } else {
+                Text(snapshot.plan ?? "已连接")
+            }
+        case .unavailable: Text("暂不可用")
+        case .notDetected: Text("未连接")
+        case .loading, .none: Text("正在检测")
+        }
+    }
+
+    @ViewBuilder
+    private func providerContent(_ kind: ProviderKind) -> some View {
+        switch store.states[kind] {
+        case .ready(let snapshot):
+            let isDeepSeekAPI = kind == .deepSeek && snapshot.planTier == .api
+            pairedCards(main: {
+                if !snapshot.windows.isEmpty {
+                    QuotaCard(snapshot: snapshot,
+                              totals: tokenDeltas(kinds: [kind], states: store.states))
+                } else {
+                    TokenSummaryCard(
+                        kinds: [kind],
+                        states: store.states,
+                        wallet: isDeepSeekAPI ? displayBalances(kind: kind, snapshot: snapshot)
+                            .filter { !$0.label.contains("消费") } : nil,
+                        stretch: true
+                    )
+                }
+            }, side: { AccountCard(snapshot: snapshot) })
+
+            if let message = snapshot.message {
+                Label(message, systemImage: "info.circle")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .dashboardCard()
+            }
+            if isDeepSeekAPI {
+                APIConsumptionCard(snapshot: snapshot)
+            } else if !snapshot.windows.isEmpty,
+                      let daily = snapshot.dailyTokens, daily.contains(where: { $0.tokens > 0 }) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("近 30 天 Token 用量").font(.headline)
+                    TokenSparkline(daily: daily)
+                }
+                .dashboardCard()
+            }
+        case .unavailable(let message):
+            Label(message, systemImage: "exclamationmark.circle")
                 .foregroundStyle(.secondary)
+                .dashboardCard()
+        case .loading, .none:
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("正在检测 \(kind.name)…").foregroundStyle(.secondary)
+            }
+            .dashboardCard()
+        case .notDetected:
+            EmptyView()
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 5)
     }
 
-    private var footer: some View {
-        HStack(spacing: 12) {
-            Label("仅在本机读取认证", systemImage: "lock.fill")
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
-            Spacer()
-            Button {
-                onOpenMainWindow?(nil)
-            } label: {
-                Label("打开详情", systemImage: "rectangle.expand.vertical")
-                    .font(.caption2)
-                    .foregroundStyle(detailsHovered ? .primary : .secondary)
-                    .contentShape(Rectangle())
+    private func pairedCards<Main: View, Side: View>(
+        @ViewBuilder main: () -> Main,
+        @ViewBuilder side: () -> Side
+    ) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            main().frame(maxWidth: .infinity)
+            side().frame(width: 148)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func activity(kinds: [ProviderKind]) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Token 活动").font(.headline)
+                Spacer()
+                Picker("统计口径", selection: $period) {
+                    ForEach(TrendPeriod.allCases) { item in
+                        Text(item.title).tag(item)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
             }
-            .buttonStyle(.plain)
-            .onHover { detailsHovered = $0 }
-            .help("打开主窗口查看图表与明细")
+
+            TrendChartPager(
+                kinds: kinds,
+                snapshot: { store.states[$0]?.snapshot },
+                chartHeight: 142,
+                period: $period,
+                reloadToken: store.lastRefreshedAt
+            )
+        }
+        .dashboardCard()
+    }
+
+    private var panelActions: some View {
+        HStack(spacing: 6) {
             Button {
                 Task { await store.refresh(force: true) }
             } label: {
-                Image(systemName: "arrow.clockwise")
-                    .font(.system(size: 11, weight: .medium))
-                    .symbolEffect(.rotate, isActive: store.isRefreshing)
-                    .foregroundStyle(refreshHovered ? .primary : .secondary)
-                    .contentShape(Rectangle())
+                Label("刷新", systemImage: "arrow.clockwise")
+                    .labelStyle(.iconOnly)
+                    .symbolEffect(.rotate, isActive: store.isRefreshing && !reduceMotion)
             }
-            .buttonStyle(.plain)
-            .onHover { refreshHovered = $0 }
             .help("刷新")
             .disabled(store.isRefreshing)
+
+            Button {
+                setSettings(true)
+            } label: {
+                Label("设置", systemImage: "gearshape")
+                    .labelStyle(.iconOnly)
+            }
+            .help("设置")
+            .keyboardShortcut(",", modifiers: .command)
         }
-        .padding(.top, 10)
+        .buttonStyle(.glass)
+        .buttonBorderShape(.circle)
+        .fixedSize()
     }
 }
 
-/// 弹层厂商卡片：头部（图标/名称开官网/副标题/右侧百分比或余额）+ 全部配额窗口进度条
-/// + 余额行 + 提示信息，不含图表。点击卡片打开主窗口并定位到该厂商详情页。
-private struct ProviderRowView: View {
+private extension View {
+    func dashboardCard(stretch: Bool = false) -> some View {
+        padding(12)
+            .frame(maxWidth: .infinity, maxHeight: stretch ? .infinity : nil, alignment: .topLeading)
+            .background(.background.secondary, in: .rect(cornerRadius: 14))
+            .overlay {
+                RoundedRectangle(cornerRadius: 14)
+                    .strokeBorder(.separator.opacity(0.55))
+                    .allowsHitTesting(false)
+            }
+    }
+}
+
+private struct ProviderLogo: View {
     let kind: ProviderKind
-    let state: ProviderState
-    let onOpen: () -> Void
-    @State private var nameHovered = false
-    @State private var rowHovered = false
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        Button(action: onOpen) {
-            VStack(alignment: .leading, spacing: 9) {
-                HStack(spacing: 10) {
-                    Image(systemName: kind.symbol)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(kind.tint)
-                        .frame(width: 22, height: 22)
-                        .background(kind.tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        let suffix = colorScheme == .dark ? "dark" : "light"
+        Group {
+            if let url = Bundle.module.url(forResource: "\(kind.rawValue)-\(suffix)",
+                                            withExtension: "png", subdirectory: "Brands"),
+               let image = NSImage(contentsOf: url) {
+                Image(nsImage: image).resizable().scaledToFit()
+            } else {
+                Image(systemName: "app")
+            }
+        }
+        .frame(width: 16, height: 16)
+        .accessibilityHidden(true)
+    }
+}
 
-                    VStack(alignment: .leading, spacing: 1) {
-                        Button {
-                            if let url = kind.website { NSWorkspace.shared.open(url) }
-                        } label: {
-                            HStack(spacing: 3) {
-                                Text(kind.name).font(.system(size: 12, weight: .semibold))
-                                Image(systemName: "arrow.up.right")
-                                    .font(.system(size: 7, weight: .bold))
-                                    .foregroundStyle(.tertiary)
-                            }
-                            .foregroundStyle(nameHovered ? kind.tint : .primary)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .onHover { nameHovered = $0 }
-                        .help("打开官网额度页")
-                        subtitle
-                    }
+private struct QuotaCard: View {
+    let snapshot: ProviderSnapshot
+    let totals: (today: Int, week: Int, month: Int, all: Int)?
 
-                    Spacer()
-                    trailingSummary
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("限额").font(.headline)
+            ForEach(snapshot.windows) { window in
+                QuotaRow(window: window, tint: snapshot.kind.tint)
+            }
+
+            if let totals {
+                Divider()
+                Text("Token 用量").font(.caption).foregroundStyle(.secondary)
+                HStack(alignment: .top, spacing: 8) {
+                    tokenStat("今日", totals.today)
+                    tokenStat("本周", totals.week)
+                    tokenStat("本月", totals.month)
+                    tokenStat("累计", totals.all)
                 }
+            }
+        }
+        .dashboardCard(stretch: true)
+    }
+}
 
-                if case .ready(let snapshot) = state {
-                    if !snapshot.windows.isEmpty {
-                        VStack(spacing: 8) {
-                            ForEach(snapshot.windows.prefix(4)) { window in
-                                QuotaRow(window: window, tint: kind.tint)
-                            }
+private struct AccountCard: View {
+    let snapshot: ProviderSnapshot
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("账户").font(.headline)
+            Text(snapshot.plan ?? "已连接")
+                .font(.title3.weight(.semibold))
+                .lineLimit(2)
+            if let account = snapshot.account {
+                Text(account)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(account)
+            }
+            if snapshot.kind == .codex || snapshot.kind == .kimi {
+                Divider()
+                if snapshot.kind == .kimi {
+                    accountValue("加油包余额", kimiWallet)
+                } else if snapshot.planTier != .api {
+                    accountValue("积分余额", codexCredits)
+                    accountValue("额度重置卡", snapshot.codexResetCount.map { "\($0.formatted()) 次" })
+                }
+                accountValue("API 余额", snapshot.balances.first { $0.label == "API 余额" }.map(balanceText))
+            } else if snapshot.kind == .deepSeek && snapshot.planTier == .api {
+                if let requests = snapshot.requestCount {
+                    Divider()
+                    accountValue("30 天请求", requests.formatted())
+                }
+            } else {
+                ForEach(displayBalances(kind: snapshot.kind, snapshot: snapshot), id: \.label) { balance in
+                    metric(balance.label, balance.text)
+                }
+            }
+            if let url = snapshot.kind.website {
+                Link(destination: url) {
+                    Label(snapshot.planTier == .api ? "用量控制台" : "账户页", systemImage: "arrow.up.right")
+                }
+                .font(.caption)
+            }
+        }
+        .dashboardCard(stretch: true)
+    }
+
+    private var kimiWallet: String? {
+        let balance = snapshot.balances.first { $0.label == "加油包" }
+            ?? snapshot.balances.first { $0.label == "Extra Usage" }
+        return balance.map(balanceText)
+    }
+
+    private var codexCredits: String? {
+        switch snapshot.codexCreditBalance {
+        case .limited(let balance): balance.formatted(.number.precision(.fractionLength(0...2)))
+        case .unlimited: "不限"
+        case nil: nil
+        }
+    }
+
+    private func accountValue(_ title: String, _ value: String?) -> some View {
+        LabeledContent {
+            Text(value ?? "未获取")
+                .fontWeight(value == nil ? .regular : .semibold)
+                .monospacedDigit()
+                .foregroundStyle(value == nil ? .secondary : .primary)
+        } label: {
+            Text(title).foregroundStyle(.secondary)
+        }
+        .font(.caption)
+    }
+}
+
+private struct APIConsumptionCard: View {
+    let snapshot: ProviderSnapshot
+
+    var body: some View {
+        let totals = ["今日消费", "近30天消费", "累计消费"].compactMap { label in
+            let amounts = snapshot.balances.filter { $0.label == label }
+            return amounts.isEmpty ? nil : (label: label, text: amounts.map(balanceText).joined(separator: " / "))
+        }
+        let series = Dictionary(grouping: snapshot.dailyCosts, by: \.currency)
+            .filter { $0.value.contains { $0.amount != 0 } }
+
+        VStack(alignment: .leading, spacing: 8) {
+            Text("平台消费").font(.headline)
+            if totals.isEmpty && series.isEmpty {
+                Text("暂无消费数据").font(.callout).foregroundStyle(.secondary)
+            }
+            if !totals.isEmpty {
+                balanceMetrics(totals)
+            }
+            if !series.isEmpty {
+                HStack(spacing: 10) {
+                    ForEach(series.sorted(by: { $0.key < $1.key }), id: \.key) { currency, points in
+                        Chart(points, id: \.day) { point in
+                            BarMark(
+                                x: .value("日期", point.day, unit: .day),
+                                y: .value("消费", point.amount)
+                            )
+                            .cornerRadius(2)
+                            .foregroundStyle(Color.accentColor.opacity(0.65))
                         }
+                        .chartXAxis(.hidden)
+                        .chartYAxis(.hidden)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 32)
+                        .accessibilityLabel("近 30 天平台消费，\(currency)")
+                        .help("近 30 天平台消费 · \(currency)")
                     }
-                    let balances = displayBalances(kind: kind, snapshot: snapshot)
-                    if !balances.isEmpty {
-                        VStack(spacing: 4) {
-                            ForEach(balances, id: \.label) { group in
-                                HStack {
-                                    Text(group.label).foregroundStyle(.secondary)
-                                    Spacer()
-                                    Text(group.text)
-                                        .monospacedDigit()
-                                        .fontWeight(.medium)
-                                }
-                                .font(.caption)
-                            }
-                        }
+                }
+            }
+        }
+        .dashboardCard()
+    }
+}
+
+@MainActor
+private func balanceMetrics(_ values: [(label: String, text: String)]) -> some View {
+    HStack(alignment: .top, spacing: 12) {
+        ForEach(values, id: \.label) { value in
+            metric(value.label, value.text)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+private struct TokenSummaryCard: View {
+    let kinds: [ProviderKind]
+    let states: [ProviderKind: ProviderState]
+    var wallet: [(label: String, text: String)]? = nil
+    var stretch = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let wallet {
+                Text("API 钱包").font(.headline)
+                if wallet.isEmpty {
+                    Text("暂无余额数据").font(.caption).foregroundStyle(.secondary)
+                } else {
+                    balanceMetrics(wallet)
+                }
+                Divider()
+            }
+            Text("Token 用量").font(wallet == nil ? .headline : .caption)
+                .foregroundStyle(wallet == nil ? .primary : .secondary)
+            if let totals = tokenDeltas(kinds: kinds, states: states) {
+                HStack(spacing: 12) {
+                    tokenStat("今日", totals.today)
+                    tokenStat("本周", totals.week)
+                    tokenStat("本月", totals.month)
+                    tokenStat("累计", totals.all)
+                }
+            } else {
+                Text("暂无 Token 记录").font(.callout).foregroundStyle(.secondary)
+            }
+        }
+        .dashboardCard(stretch: stretch)
+    }
+}
+
+private struct TokenSparkline: View {
+    let daily: [DailyTokenUsage]
+
+    var body: some View {
+        Chart(Array(daily.suffix(30)), id: \.day) { point in
+            BarMark(x: .value("日期", point.day, unit: .day), y: .value("Token", point.tokens))
+                .cornerRadius(2)
+                .foregroundStyle(.secondary)
+        }
+        .chartXAxis(.hidden)
+        .chartYAxis(.hidden)
+        .frame(height: 36)
+        .accessibilityLabel("近 30 天 Token 用量")
+    }
+}
+
+@MainActor
+private func tokenStat(_ title: String, _ value: Int) -> some View {
+    metric(title, value.formatted(.number.notation(.compactName)))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityValue(value.formatted() + " Token")
+}
+
+@MainActor
+private func metric(_ title: String, _ value: String) -> some View {
+    VStack(alignment: .leading, spacing: 4) {
+        Text(title)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        AnimatedMetricText(value)
+    }
+    .accessibilityElement(children: .combine)
+}
+
+private struct AnimatedMetricText: View {
+    let value: String
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(_ value: String) {
+        self.value = value
+    }
+
+    var body: some View {
+        Text(value)
+            .font(.title3.weight(.semibold))
+            .monospacedDigit()
+            .lineLimit(2)
+            .minimumScaleFactor(0.8)
+            .contentTransition(reduceMotion ? .identity : .numericText())
+            .animation(reduceMotion ? nil : .smooth(duration: 0.24), value: value)
+    }
+}
+
+private struct SettingsView: View {
+    @ObservedObject var store: QuotaStore
+    let onDone: () -> Void
+    @State private var launchAtLogin = false
+    @State private var launchError: String?
+    @AppStorage(QuotaStore.refreshIntervalKey) private var refreshMinutes = 5
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                Button(action: onDone) {
+                    Label("返回", systemImage: "chevron.left")
+                        .labelStyle(.iconOnly)
+                }
+                .buttonStyle(.glass)
+                .buttonBorderShape(.circle)
+                .help("返回")
+                .keyboardShortcut(.cancelAction)
+
+                Text("设置")
+                    .font(.title3.weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
+            }
+
+            Form {
+                Section("通用") {
+                    Toggle(isOn: Binding(get: { launchAtLogin }, set: updateLaunchAtLogin)) {
+                        Label("开机启动", systemImage: "power")
                     }
-                    if kind == .deepSeek, snapshot.tokenUsage == nil, snapshot.requestCount == nil {
-                        // 本应用不再提供登录入口：凭据取自 DeepSeek Harness 的本地登录态
-                        Label("在 DeepSeek Harness 中登录后自动统计用量", systemImage: "info.circle")
-                            .font(.caption2)
+                    .toggleStyle(.switch)
+
+                    if let launchError {
+                        Label(launchError, systemImage: "exclamationmark.circle")
+                            .font(.caption)
                             .foregroundStyle(.secondary)
                     }
-                    if let message = snapshot.message {
-                        Text(message).font(.caption2).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+
+                    Picker(selection: $refreshMinutes) {
+                        Text("1 分钟").tag(1)
+                        Text("5 分钟").tag(5)
+                        Text("10 分钟").tag(10)
+                    } label: {
+                        Label("刷新频率", systemImage: "arrow.clockwise")
+                    }
+                    .pickerStyle(.menu)
+                    .onChange(of: refreshMinutes) { _, newValue in
+                        store.updateRefreshInterval(minutes: newValue)
                     }
                 }
+
+                Section {
+                    LabeledContent {
+                        Label {
+                            Text(deepSeekStatus.text)
+                                .foregroundStyle(.secondary)
+                        } icon: {
+                            Circle()
+                                .fill(deepSeekStatus.color)
+                                .frame(width: 6, height: 6)
+                                .accessibilityHidden(true)
+                        }
+                    } label: {
+                        Label("DeepSeek 登录", systemImage: "key")
+                    }
+                } header: {
+                    Text("账户")
+                }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 10)
-            .background(
-                .quaternary.opacity(rowHovered ? 0.6 : 0.35),
-                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-            )
-            .contentShape(Rectangle())
+            .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
+            .contentMargins(.top, 0, for: .scrollContent)
         }
-        .buttonStyle(.plain)
-        .onHover { rowHovered = $0 }
-        .help("打开主窗口查看 \(kind.name) 详情")
-    }
-
-    @ViewBuilder
-    private var subtitle: some View {
-        switch state {
-        case .loading:
-            Text("正在检测…").foregroundStyle(.secondary)
-        case .notDetected:
-            EmptyView()
-        case .unavailable(let message):
-            Text(message).foregroundStyle(.tertiary).lineLimit(1)
-        case .ready(let snapshot):
-            Text([snapshot.plan, snapshot.account].compactMap { $0 }.joined(separator: " · ").nilIfEmpty ?? "已连接")
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+        .onAppear {
+            updateLaunchStatus()
         }
     }
 
-    @ViewBuilder
-    private var trailingSummary: some View {
-        switch state {
-        case .loading:
-            ProgressView().controlSize(.small)
-        case .notDetected:
-            EmptyView()
-        case .unavailable:
-            Image(systemName: "minus.circle").foregroundStyle(.tertiary)
-        case .ready(let snapshot):
-            if let balance = snapshot.balances.first {
-                Text(balanceText(balance)).font(.caption).fontWeight(.semibold).monospacedDigit()
-            } else if let window = snapshot.windows.first {
-                Text(window.fraction, format: .percent.precision(.fractionLength(0)))
-                    .font(.caption).fontWeight(.semibold).monospacedDigit()
+    private func updateLaunchAtLogin(_ enabled: Bool) {
+        do {
+            if enabled {
+                try SMAppService.mainApp.register()
             } else {
-                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                try SMAppService.mainApp.unregister()
             }
+            updateLaunchStatus()
+        } catch {
+            launchError = "无法更改开机启动设置。"
+        }
+    }
+
+    private func updateLaunchStatus() {
+        let status = SMAppService.mainApp.status
+        launchAtLogin = status == .enabled || status == .requiresApproval
+        launchError = status == .requiresApproval
+            ? "请在系统设置的「登录项与扩展」中批准 Quota Bar。"
+            : nil
+    }
+
+    private var deepSeekStatus: (text: String, color: Color) {
+        switch store.states[.deepSeek] {
+        case .ready(let snapshot):
+            return snapshot.tokenUsage != nil || snapshot.requestCount != nil
+                ? ("已登录，用量统计开启", .green)
+                : ("已连接", .green)
+        case .notDetected:
+            return ("未检测到 DSH 登录", Color.secondary)
+        case .unavailable:
+            return ("登录已失效或不可用", .orange)
+        case .loading, .none:
+            return ("检测中…", Color.secondary)
         }
     }
 }

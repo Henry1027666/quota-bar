@@ -12,14 +12,17 @@ final class QuotaStore: ObservableObject {
     /// 面板打开时据此判断是否可以直接使用缓存，避免每次都重新读取环境变量/凭据并重复请求接口。
     private(set) var lastRefreshedAt: Date?
 
-    private let providers: [any QuotaProvider] = [
-        CodexProvider(), KimiProvider(), DeepSeekProvider()
-    ]
+    private let providers: [any QuotaProvider]
 
     /// 周期刷新任务句柄：设置页修改刷新频率后取消旧任务、按新间隔重启。
     private var refreshTask: Task<Void, Never>?
 
-    init() {
+    init(
+        providers: [any QuotaProvider] = [CodexProvider(), KimiProvider(), DeepSeekProvider()],
+        initialStates: [ProviderKind: ProviderState]? = nil
+    ) {
+        self.providers = providers
+        if let initialStates { states = initialStates }
         // 应用常驻期间后台周期刷新，保证点开面板时数据基本是新鲜的，无需现场重新加载。
         startPeriodicRefresh(interval: Self.currentRefreshInterval)
     }
@@ -67,7 +70,7 @@ final class QuotaStore: ObservableObject {
             }
             for await (kind, state) in group { states[kind] = state }
         }
-        // 落盘本轮快照供「近 7 天趋势」使用
+        // 落盘本轮快照，供缺少精确日志时的采样增量兜底使用
         for state in states.values {
             if case .ready(let snapshot) = state {
                 UsageHistory.shared.record(snapshot)

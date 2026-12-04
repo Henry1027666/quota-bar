@@ -31,6 +31,9 @@ import Testing
     #expect(totals.today == 1000)
     #expect(totals.last7 == 1000)
     #expect(totals.last30 == 1500)
+    let allDaily = CodexLocalLogs.allDailyTokens(sessionsRoot: sessions, now: now)
+    #expect(allDaily.count == 41)
+    #expect(allDaily.reduce(0) { $0 + $1.tokens } == 10500)
 
     try FileManager.default.removeItem(at: root)
 }

@@ -17,20 +17,15 @@ cd "$project_dir"
 APP_DIR="$project_dir/.build/QuotaBar.app"
 BINARY="$project_dir/.build/release/QuotaBar"
 
-# 1. release 构建：二进制缺失或源码比二进制新时重新构建
-if [[ ! -x "$BINARY" ]] || [[ -n "$(find Sources -name '*.swift' -newer "$BINARY" -print -quit 2>/dev/null)" ]]; then
-    echo "构建 release…"
-    if ! swift build -c release; then
-        echo "构建失败。请确认：xcode-select 指向 Xcode 且已执行 sudo xcodebuild -license accept" >&2
-        exit 1
-    fi
-fi
+# 1. 增量构建 release（包括 SwiftPM 管理的品牌图标资源）。
+swift build -c release
 
 # 2. 组装 .app bundle（Info.plist 见 Support/Info.plist，LSUIElement = 无 Dock 图标）
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 cp "$BINARY" "$APP_DIR/Contents/MacOS/QuotaBar"
 cp "$project_dir/Support/Info.plist" "$APP_DIR/Contents/Info.plist"
 cp "$project_dir/Support/AppIcon.icns" "$APP_DIR/Contents/Resources/AppIcon.icns"
+ditto "$project_dir/.build/release/QuotaBar_QuotaBar.bundle" "$APP_DIR/Contents/Resources/QuotaBar_QuotaBar.bundle"
 # 刷新 mtime，促使 LaunchServices 更新图标缓存
 touch "$APP_DIR"
 

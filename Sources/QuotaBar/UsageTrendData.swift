@@ -24,8 +24,27 @@ enum UsageTrendData {
             }.value
             return result.contains(where: { $0.tokens > 0 }) ? result : nil
         case .deepSeek:
-            guard let daily = snapshot?.dailyTokens else { return nil }
+            guard let daily = snapshot?.allDailyTokens ?? snapshot?.dailyTokens else { return nil }
             return slice(daily: daily, days: days, endingOn: endDay)
+        }
+    }
+
+    /// 全历史逐日序列；快照未携带时在后台扫描本地日志。
+    static func allDaily(kind: ProviderKind, snapshot: ProviderSnapshot?) async -> [DailyTokenUsage]? {
+        if let allDaily = snapshot?.allDailyTokens, !allDaily.isEmpty { return allDaily }
+        switch kind {
+        case .codex:
+            let result = await Task.detached {
+                CodexLocalLogs.allDailyTokens(sessionsRoot: codexSessions)
+            }.value
+            return result.isEmpty ? nil : result
+        case .kimi:
+            let result = await Task.detached {
+                KimiCodeLocalLogs.allDailyTokens(sessionsRoot: kimiSessions)
+            }.value
+            return result.isEmpty ? nil : result
+        case .deepSeek:
+            return snapshot?.dailyTokens
         }
     }
 

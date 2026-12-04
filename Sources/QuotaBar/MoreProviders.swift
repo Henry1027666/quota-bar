@@ -54,22 +54,20 @@ struct KimiProvider: QuotaProvider {
         return exp - Date().timeIntervalSince1970 < 300
     }
 
-    /// Kimi 接口不返回 token 计数：改从本地会话日志精确统计（今日/本周/本月 + 近 30 天逐日 + 近一年合计）。
-    /// tokenUsage 展示今日值；tokenBreakdown 供趋势页三栏统计，dailyTokens 供趋势图使用。
-    /// fetch 在后台线程执行，365 天全量解析随快照缓存，视图层不再现算。
+    /// Kimi 接口不返回 token 计数，本地会话日志提供逐小时、逐日与全历史精确统计。
     private func withLocalTokenStats(_ snapshot: ProviderSnapshot) -> ProviderSnapshot {
         let root = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".kimi-code/sessions")
         let totals = KimiCodeLocalLogs.tokenTotals(sessionsRoot: root)
-        let daily = KimiCodeLocalLogs.dailyTokens(sessionsRoot: root, days: 30)
-        guard totals.last30 > 0 || daily.contains(where: { $0.tokens > 0 }) else { return snapshot }
+        let allDaily = KimiCodeLocalLogs.allDailyTokens(sessionsRoot: root)
+        guard !allDaily.isEmpty else { return snapshot }
         var result = snapshot
         result.tokenUsage = totals.today
         result.tokenBreakdown = TokenBreakdown(today: totals.today, last7: totals.last7, last30: totals.last30)
-        result.dailyTokens = daily
+        result.dailyTokens = Array(allDaily.suffix(30))
+        result.allDailyTokens = allDaily
+        result.allTimeTokens = allDaily.reduce(0) { $0 + $1.tokens }
         result.hourlyTokens = KimiCodeLocalLogs.hourlyTokens(sessionsRoot: root)
-        result.last365Tokens = KimiCodeLocalLogs.dailyTokens(sessionsRoot: root, days: 365)
-            .reduce(0) { $0 + $1.tokens }
         return result
     }
 
@@ -104,20 +102,34 @@ struct KimiProvider: QuotaProvider {
     }
 
     private func fetchSnapshot(token: String, credentialURL: URL) async throws -> ProviderSnapshot {
-        let payload: Any
-        payload = try await Support.jsonRequest(
+        let headers = kimiHeaders(home: credentialURL.deletingLastPathComponent().deletingLastPathComponent())
+        let payload = try await Support.jsonRequest(
             URL(string: "https://api.kimi.com/coding/v1/usages")!,
             bearer: token,
-            headers: kimiHeaders(home: credentialURL.deletingLastPathComponent().deletingLastPathComponent())
+            headers: headers
         )
         let root = payload as? [String: Any] ?? [:]
         let body = (root["data"] as? [String: Any]) ?? root
         let windows = Self.parseKimiWindows(body)
-        let balances = Self.parseBalances(body)
+        var balances = Self.parseBalances(body)
+        if let balance = await fetchPlatformBalance() {
+            balances.append(balance)
+        }
         let user = (body["userInfo"] as? [String: Any]) ?? (body["user"] as? [String: Any])
+        var plan = Self.planName(in: root)
+        if plan == nil,
+           let profile = try? await Support.jsonRequest(
+               URL(string: "https://api.kimi.com/coding/v1/me")!,
+               bearer: token,
+               headers: headers,
+               timeout: 4
+           ) as? [String: Any] {
+            plan = Self.planName(in: profile)
+        }
+
         return ProviderSnapshot(
             kind: kind,
-            plan: Support.firstString(in: body, keys: ["plan_name", "planName", "membership", "tier"]),
+            plan: plan,
             account: user.flatMap { Support.firstString(in: $0, keys: ["email", "nickname", "username"]) },
             windows: windows,
             balances: balances,
@@ -128,13 +140,36 @@ struct KimiProvider: QuotaProvider {
         )
     }
 
+    private func fetchPlatformBalance() async -> MoneyBalance? {
+        let environment = ProcessInfo.processInfo.environment
+        guard let apiKey = Support.string(environment["MOONSHOT_API_KEY"]) else { return nil }
+
+        let international = environment["MOONSHOT_API_REGION"] == "international"
+        let url = international
+            ? URL(string: "https://api.moonshot.ai/v1/users/me/balance")!
+            : URL(string: "https://api.moonshot.cn/v1/users/me/balance")!
+        guard let response = try? await Support.jsonRequest(url, bearer: apiKey, timeout: 4) as? [String: Any],
+              Support.bool(response["status"]) ?? (Support.number(response["code"]) == 0),
+              let data = response["data"] as? [String: Any],
+              let amount = Support.number(data["available_balance"]),
+              amount.isFinite else { return nil }
+        return MoneyBalance(label: "API 余额", amount: amount, currency: international ? "USD" : "CNY")
+    }
+
+    static func planName(in response: [String: Any]) -> String? {
+        let body = (response["data"] as? [String: Any]) ?? response
+        let user = (body["userInfo"] as? [String: Any]) ?? (body["user"] as? [String: Any]) ?? [:]
+        let keys = ["plan_name", "planName", "user_level_name", "userLevelName", "membership", "tier"]
+        return Support.firstString(in: body, keys: keys) ?? Support.firstString(in: user, keys: keys)
+    }
+
     /// 解析加油包（Extra Usage）余额。
     /// 实测 boosterWallet.balance.unit = UNIT_CURRENCY，以 1e-8 元为最小单位
     /// （如 amount=20000000000 → ¥200，amountLeft=5149500900 → ¥51.50，符合充值上限 ¥10,000）。
     static func parseBalances(_ body: [String: Any]) -> [MoneyBalance] {
         let extra = (body["extra_usage"] as? [String: Any]) ?? (body["extraUsage"] as? [String: Any])
         let extraCents = extra.flatMap { Support.firstNumber(in: $0, keys: ["balance_cents", "balanceCents"]) }
-        let boosterWallet = body["boosterWallet"] as? [String: Any]
+        let boosterWallet = (body["booster_wallet"] as? [String: Any]) ?? (body["boosterWallet"] as? [String: Any])
         let boosterBalance = boosterWallet?["balance"] as? [String: Any]
         let boosterYuan = boosterBalance
             .flatMap { Support.firstNumber(in: $0, keys: ["amountLeft", "amount_left"]) }
@@ -238,6 +273,7 @@ struct DeepSeekProvider: QuotaProvider {
         }
 
         var balances: [MoneyBalance] = []
+        var dailyCosts: [DailyCost] = []
 
         // 账户与用量统计：全部走 platform.deepseek.com 的 /api/v0 接口。
         var tokenUsage: Int?
@@ -253,6 +289,7 @@ struct DeepSeekProvider: QuotaProvider {
             Log.append("DS", "使用 DSH 账户凭据拉取用量接口")
             let web = try await fetchWebUsage(dshToken: dshToken)
             applyWeb(web, to: &balances, &tokenUsage, &requestCount)
+            dailyCosts = web.dailyCosts
             // amount 接口返回近 30 天逐日 bucket + 今日逐小时 bucket：
             // 卡片展示今日值，并补齐精确周期分解与逐日/逐小时趋势。
             if !web.dailyTokens.isEmpty {
@@ -282,15 +319,14 @@ struct DeepSeekProvider: QuotaProvider {
             message = "用量统计不可用（\(error.localizedDescription)）"
         }
 
-        // 补充来源：DSH 里走**非官方 provider**（如 wb ai）的调用不经过本机 API key，
-        // platform 的 by_api_key 看不到，需从 DSH 本地会话缓存补上；
-        // 本地日志有全历史，这里直接回溯一年，把网页接口只覆盖近 30 天的缺口补齐。
-        // 官方 provider 的用量已由平台接口统计，这里刻意排除以免重复计入。
+        // DSH 本地日志补齐平台接口看不到的 provider，以及平台近 30 天之前的全历史。
+        var allDailyTokens = dailyTokens
         let dshRoot = DSHSessionLogs.sessionsRoot()
         if let dsh = Self.collectDSHUsage(root: dshRoot, days: 365, now: Date()) {
-            Log.append("DS", "DSH 其它 provider 用量: today=\(dsh.today) tokens, 回溯 \(dsh.daily.count) 天, 模型 \(dsh.byModel?.count ?? 0) 个")
+            Log.append("DS", "DSH 其它 provider 用量: today=\(dsh.today) tokens, 历史 \(dsh.allDaily.count) 天, 模型 \(dsh.byModel?.count ?? 0) 个")
             tokenUsage = (tokenUsage ?? 0) + dsh.today
             tokenBreakdown = Self.mergeBreakdown(tokenBreakdown, dsh.breakdown)
+            allDailyTokens = Self.mergeDaily(allDailyTokens, dsh.allDaily)
             dailyTokens = Self.mergeDaily(dailyTokens, dsh.daily)
             dailyByModel = Self.mergeModelSeries(dailyByModel, dsh.byModel)
             // 逐小时序列：平台侧只有今天有数，DSH 侧也补上今天的逐小时
@@ -306,14 +342,14 @@ struct DeepSeekProvider: QuotaProvider {
             tokenUsage: tokenUsage, requestCount: requestCount, updatedAt: Date(),
             message: message ?? (balances.isEmpty ? "服务未返回余额" : nil)
         )
+        snapshot.dailyCosts = dailyCosts
         snapshot.tokenBreakdown = tokenBreakdown
         snapshot.dailyTokens = dailyTokens
         snapshot.hourlyTokens = hourlyTokens
         snapshot.dailyTokensByModel = dailyByModel
         snapshot.hourlyTokensByModel = hourlyByModel
-        // 网页接口只返回近 30 天；DSH 本地日志已回溯一年，这里是「官方 key 近 30 天
-        // + 非官方 provider 近一年」的并集口径（视图层与图表一致）
-        snapshot.last365Tokens = dailyTokens?.reduce(0) { $0 + $1.tokens }
+        snapshot.allDailyTokens = allDailyTokens
+        snapshot.allTimeTokens = allDailyTokens?.reduce(0) { $0 + $1.tokens }
         return snapshot
     }
 
@@ -324,6 +360,7 @@ struct DeepSeekProvider: QuotaProvider {
         let today: Int
         let breakdown: TokenBreakdown
         let daily: [DailyTokenUsage]
+        let allDaily: [DailyTokenUsage]
         let byModel: [ModelTokenSeries]?
         let hourly: [HourlyTokenUsage]
     }
@@ -339,7 +376,9 @@ struct DeepSeekProvider: QuotaProvider {
         let officialCutoff = cal.date(byAdding: .day, value: -29, to: cal.startOfDay(for: now))
         let daily = DSHSessionLogs.dailyTokens(
             root: root, days: days, includeOfficialBefore: officialCutoff, now: now)
-        guard daily.contains(where: { $0.tokens > 0 }) else { return nil }
+        let allDaily = DSHSessionLogs.allDailyTokens(
+            root: root, includeOfficialBefore: officialCutoff, now: now)
+        guard allDaily.contains(where: { $0.tokens > 0 }) else { return nil }
         let byModel = DSHSessionLogs.dailyTokensByModel(
             root: root, days: days, includeOfficialBefore: officialCutoff, now: now)
         let hourly = DSHSessionLogs.hourlyTokens(root: root, on: now, now: now)
@@ -347,6 +386,7 @@ struct DeepSeekProvider: QuotaProvider {
             today: breakdown.today,
             breakdown: breakdown,
             daily: daily,
+            allDaily: allDaily,
             byModel: byModel.isEmpty ? nil : byModel,
             hourly: hourly
         )
@@ -448,6 +488,7 @@ struct DeepSeekProvider: QuotaProvider {
 
     struct WebUsage: Sendable {
         var balances: [MoneyBalance] = []
+        var dailyCosts: [DailyCost] = []
         var tokenUsage: Int?
         var requestCount: Int?
         /// 逐日 token 数（东八区 "yyyy-MM-dd" → tokens），来自 amount 接口的逐日 bucket。
@@ -668,25 +709,29 @@ struct DeepSeekProvider: QuotaProvider {
     private static func parseCost(_ json: Any, into result: inout WebUsage, todayStart: TimeInterval? = nil) {
         guard let biz = bizData(json),
               let data = biz["data"] as? [[String: Any]] else { return }
-        var total = 0.0
-        var today = 0.0
-        var currency = "CNY"
-        let todayTime = todayStart ?? (usageRange().end - 86400)
-        for entry in data {
-            if let c = Support.firstString(in: entry, keys: ["currency"]), !c.isEmpty { currency = c }
-            for item in (entry["series"] as? [[String: Any]] ?? []) {
-                for bucket in (item["buckets"] as? [[String: Any]] ?? []) {
-                    let cost = Support.firstNumber(in: bucket, keys: ["cost", "amount"]) ?? 0
-                    total += cost
-                    if let t = Support.firstNumber(in: bucket, keys: ["time"]), Int(t) == Int(todayTime) {
-                        today += cost
+        let today = Date(timeIntervalSince1970: todayStart ?? (usageRange().end - 86400))
+        let grouped = Dictionary(grouping: data) {
+            Support.firstString(in: $0, keys: ["currency"])?.nilIfEmpty ?? "CNY"
+        }
+
+        for currency in grouped.keys.sorted() {
+            var amounts: [Date: Double] = [:]
+            for entry in grouped[currency, default: []] {
+                for item in (entry["series"] as? [[String: Any]] ?? []) {
+                    for bucket in (item["buckets"] as? [[String: Any]] ?? []) {
+                        guard let time = Support.firstNumber(in: bucket, keys: ["time"]), time.isFinite,
+                              let amount = Support.firstNumber(in: bucket, keys: ["cost", "amount"]),
+                              amount.isFinite else { continue }
+                        amounts[Date(timeIntervalSince1970: time), default: 0] += amount
                     }
                 }
             }
+            let days = amounts.keys.sorted()
+            result.dailyCosts += days.map { DailyCost(day: $0, amount: amounts[$0, default: 0], currency: currency) }
+            let total = days.reduce(0) { $0 + amounts[$1, default: 0] }
+            result.balances.append(MoneyBalance(label: "今日消费", amount: amounts[today, default: 0], currency: currency))
+            result.balances.append(MoneyBalance(label: "近30天消费", amount: total, currency: currency))
         }
-        // 核心指标：0 也显示
-        result.balances.append(MoneyBalance(label: "今日消费", amount: (today * 100).rounded() / 100, currency: currency))
-        result.balances.append(MoneyBalance(label: "近30天消费", amount: (total * 100).rounded() / 100, currency: currency))
     }
 
     /// 页面默认口径：东八区「今天 00:00」到「明天 00:00」为 end，向前 30 天为 start。

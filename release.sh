@@ -43,6 +43,7 @@ mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 cp "$project_dir/.build/release/QuotaBar" "$APP_DIR/Contents/MacOS/QuotaBar"
 cp "$project_dir/Support/Info.plist" "$APP_DIR/Contents/Info.plist"
 cp "$project_dir/Support/AppIcon.icns" "$APP_DIR/Contents/Resources/AppIcon.icns"
+ditto "$project_dir/.build/release/QuotaBar_QuotaBar.bundle" "$APP_DIR/Contents/Resources/QuotaBar_QuotaBar.bundle"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$APP_DIR/Contents/Info.plist"
 touch "$APP_DIR"
 

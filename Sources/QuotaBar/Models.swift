@@ -14,14 +14,6 @@ enum ProviderKind: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    var symbol: String {
-        switch self {
-        case .codex: "apple.intelligence"
-        case .kimi: "moon.stars.fill"
-        case .deepSeek: "wave.3.right"
-        }
-    }
-
     var tint: Color {
         switch self {
         case .codex: .blue
@@ -72,6 +64,17 @@ struct MoneyBalance: Identifiable, Equatable, Sendable {
     }
 }
 
+struct DailyCost: Equatable, Sendable {
+    let day: Date
+    let amount: Double
+    let currency: String
+}
+
+enum CodexCreditBalance: Equatable, Sendable {
+    case limited(Double)
+    case unlimited
+}
+
 struct ProviderSnapshot: Identifiable, Equatable, Sendable {
     let kind: ProviderKind
     var plan: String?
@@ -83,8 +86,7 @@ struct ProviderSnapshot: Identifiable, Equatable, Sendable {
     /// Token 用量的按日精确分解（今日/本周/本月），由能给出精确数据的厂商填充
     /// （如 Codex 本地会话日志统计）；nil 时趋势页回退到采样增量估算。
     var tokenBreakdown: TokenBreakdown? = nil
-    /// 近 30 天逐日 token 用量（本地日志/逐日接口精确统计，升序，末位为今天）；
-    /// 近 7 天曲线取后 7 天，近 30 天点阵图用全量。
+    /// 近期逐日 token 用量（本地日志/逐日接口精确统计，升序，末位为今天）。
     var dailyTokens: [DailyTokenUsage]? = nil
     /// 今日逐小时 token 用量（本地日志/逐小时接口精确统计，到当前小时为止）；
     /// 选中「今日用量」时的曲线图数据。
@@ -95,11 +97,16 @@ struct ProviderSnapshot: Identifiable, Equatable, Sendable {
     var dailyTokensByModel: [ModelTokenSeries]? = nil
     /// 今日逐小时 token 用量按模型拆分（口径同上）。
     var hourlyTokensByModel: [ModelTokenSeries]? = nil
-    /// 近一年 token 用量合计（本地日志厂商在 fetch 时后台精确统计；
-    /// DeepSeek 仅近 30 天有数，即近 30 天合计）。视图层直接读它，不在主线程现算。
-    var last365Tokens: Int? = nil
+    /// 全历史逐日 token 用量（升序，末位为今天），供累计活动图与自然周/月汇总使用。
+    var allDailyTokens: [DailyTokenUsage]? = nil
+    /// 全历史 token 用量合计，在 fetch 后台线程预计算，视图层不做文件 IO。
+    var allTimeTokens: Int? = nil
     var updatedAt: Date
     var message: String?
+
+    var dailyCosts: [DailyCost] = []
+    var codexCreditBalance: CodexCreditBalance? = nil
+    var codexResetCount: Int? = nil
 
     var id: ProviderKind { kind }
 

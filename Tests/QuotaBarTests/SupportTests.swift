@@ -71,6 +71,8 @@ import Testing
                     ["cost": "2.25", "time": 1786291200],
                     ["cost": "0.75", "time": todayStartUTC]
                 ]
+            ]]], ["currency": "USD", "series": [[
+                "buckets": [["cost": "2.0", "time": todayStartUTC]]
             ]]]]
         ]]
     ]
@@ -91,6 +93,9 @@ import Testing
     #expect(web?.balances.contains { $0.label == "累计消费" && abs($0.amount - 519.49) < 0.01 } == true)
     #expect(web?.balances.contains { $0.label == "今日消费" && abs($0.amount - 0.75) < 0.01 } == true)
     #expect(web?.balances.contains { $0.label == "近30天消费" && abs($0.amount - 4.50) < 0.01 } == true)
+    #expect(web?.dailyCosts.filter { $0.currency == "CNY" }.map(\.amount) == [1.5, 2.25, 0.75])
+    #expect(web?.dailyCosts.filter { $0.currency == "USD" }.map(\.amount) == [2.0])
+    #expect(web?.balances.contains { $0.label == "近30天消费" && $0.currency == "USD" && $0.amount == 2 } == true)
     // 充值余额与官方 API 余额重复，不重复展示；零值赠送余额也不显示
     #expect(web?.balances.contains { $0.label == "充值余额" } == false)
     #expect(web?.balances.contains { $0.label == "赠送余额" } == false)
@@ -247,4 +252,45 @@ private var todayStartUTC: TimeInterval {
     #expect(web?.tokenUsage == 100)
     let day1 = east8DayKey(Date(timeIntervalSince1970: TimeInterval(todayStartUTC)))
     #expect(web?.dailyTokensByModel[CodexLocalLogs.unknownModel]?[day1] == 100)
+}
+
+@Test func kimiReadsMembershipFromAccountResponse() {
+    #expect(KimiProvider.planName(in: ["user_level_name": "Allegretto"]) == "Allegretto")
+    #expect(KimiProvider.planName(in: ["data": ["userInfo": ["userLevelName": "Moderato"]]]) == "Moderato")
+    #expect(KimiProvider.planName(in: ["usage": ["limit": 100]]) == nil)
+}
+
+@Test func codexReadsAvailableResetCardsAndSubscriptionCredits() {
+    let snapshot = CodexProvider.subscriptionSnapshot(payload: [
+        "credits": ["balance": "0.00", "unlimited": false],
+        "rate_limit_reset_credits": ["available_count": 2, "applicable_available_count": 1]
+    ], token: "")
+    #expect(snapshot.codexCreditBalance == .limited(0))
+    #expect(snapshot.codexResetCount == 2)
+
+    let missing = CodexProvider.subscriptionSnapshot(payload: [:], token: "")
+    #expect(missing.codexCreditBalance == nil)
+    #expect(missing.codexResetCount == nil)
+}
+
+@Test func kimiReadsSnakeCaseWalletFromCurrentUsageResponse() {
+    let balances = KimiProvider.parseBalances([
+        "booster_wallet": ["balance": ["amountLeft": "125000000"]]
+    ])
+    #expect(balances == [MoneyBalance(label: "加油包", amount: 1.25, currency: "CNY")])
+}
+
+@Test func codexUsesDurationToNameQuotaWindows() {
+    let week = ["used_percent": 23, "limit_window_seconds": 604_800]
+    let fiveHours = ["used_percent": 7, "limit_window_seconds": 18_000]
+    let weeklyOnly = CodexProvider.subscriptionSnapshot(payload: [
+        "rate_limit": ["primary_window": week]
+    ], token: "")
+    #expect(weeklyOnly.windows.map(\.title) == ["周限额"])
+
+    let both = CodexProvider.subscriptionSnapshot(payload: [
+        "rate_limit": ["primary_window": week, "secondary_window": fiveHours]
+    ], token: "")
+    #expect(both.windows.map(\.title) == ["周限额", "5 小时"])
+    #expect(both.windows.map(\.used) == [23, 7])
 }

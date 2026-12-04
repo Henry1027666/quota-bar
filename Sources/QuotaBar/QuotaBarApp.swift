@@ -6,8 +6,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
     private var popover: NSPopover?
     private let store = QuotaStore()
-    /// 主窗口控制器：首次打开时创建（避免启动即建窗），之后复用同一窗口。
-    private var mainWindowController: MainWindowController?
     private var activity: NSObjectProtocol?
     private var userRequestedQuit = false
 
@@ -22,7 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         startMemoryWatchdog()
 
-        // 菜单栏图标：左键打开额度面板，右键弹出「打开 / 退出」菜单（面板内不设退出按钮）。
+        // 菜单栏图标：左键打开完整面板，右键弹出「退出」菜单。
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         // macOS 会把 status item 的可见性按宿主持久化；一旦被系统/用户隐藏过，isVisible 会
         // 持续为 false 导致图标不出现。本应用全部 UI 就是这个图标，启动时强制置为可见。
@@ -36,24 +34,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         statusItem = item
 
-        // 额度面板：NSPopover 承载 DashboardView，窗口高度随内容条目自适应。
+        // 所有额度、Token 活动与设置入口都汇聚在这一个菜单栏面板。
         let popover = NSPopover()
         popover.behavior = .transient
-        popover.animates = true
-        popover.contentSize = NSSize(width: 350, height: 620)
-        let hosting = NSHostingController(
-            rootView: DashboardView(
-                store: store,
-                onContentHeightChange: { [weak self] height in
-                    self?.updatePopoverContentSize(height: height)
-                },
-                onOpenMainWindow: { [weak self] kind in
-                    self?.popover?.performClose(nil)
-                    self?.openMainWindow(selecting: kind)
-                }
-            )
-        )
+        let dashboard = DashboardView(store: store) { [weak popover] size in
+            Task { @MainActor in
+                guard let popover, popover.contentSize != size else { return }
+                popover.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+                popover.contentSize = size
+            }
+        }
+        let hosting = NSHostingController(rootView: dashboard)
+        hosting.sizingOptions = []
         popover.contentViewController = hosting
+        popover.contentSize = DashboardView.panelSize
         self.popover = popover
 
         // 用户通过右键菜单“退出”时，先标记为显式退出，再发起 terminate。
@@ -103,64 +97,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// 根据 DashboardView 实测内容高度调整 popover 尺寸（下限 120，上限 620）。
-    /// 高度自适应回调的重入锁：防止 setContentSize → 布局 → 高度回调 → setContentSize 的递归振荡。
-    private var isUpdatingPopoverSize = false
-
-    private func updatePopoverContentSize(height: CGFloat) {
-        guard let popover else { return }
-        let clamped = min(max(height, 120), 620)
-        let newSize = NSSize(width: 350, height: clamped)
-        guard abs(newSize.height - popover.contentSize.height) > 1 else { return }
-        // 布局原子操作（NSPerformVisuallyAtomicChange）内禁止同步重入，
-        // 否则会在同一次布局栈中无限递归（历史上导致 CPU 100% + UI 无响应）。
-        guard !isUpdatingPopoverSize else { return }
-        isUpdatingPopoverSize = true
-        DispatchQueue.main.async { [weak self] in
-            defer { self?.isUpdatingPopoverSize = false }
-            guard let self, let popover = self.popover else { return }
-            if abs(newSize.height - popover.contentSize.height) > 1 {
-                popover.contentSize = newSize
-            }
-        }
-    }
-
     private func togglePopover(from button: NSStatusBarButton) {
+        popover?.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         if let popover, popover.isShown {
             popover.performClose(nil)
         } else {
             popover?.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-            // 去掉 popover 窗口的不透明底色，让 DashboardView 的毛玻璃材质真正透出桌面。
-            if let window = popover?.contentViewController?.view.window {
-                window.isOpaque = false
-                window.backgroundColor = .clear
-                window.makeKey()
-            }
+            popover?.contentViewController?.view.window?.makeKey()
         }
     }
 
     private func showQuitMenu(from button: NSStatusBarButton) {
         let menu = NSMenu()
-        let open = NSMenuItem(title: "打开 Quota Bar", action: #selector(openMainWindowFromMenu), keyEquivalent: "")
-        open.target = self
-        menu.addItem(open)
-        menu.addItem(.separator())
         let quit = NSMenuItem(title: "退出 Quota Bar", action: #selector(quitFromMenu), keyEquivalent: "")
         quit.target = self
         menu.addItem(quit)
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.height + 4), in: button)
-    }
-
-    /// 打开主窗口（首次调用时创建控制器）；指定厂商时侧边栏定位到该厂商详情页。
-    private func openMainWindow(selecting kind: ProviderKind?) {
-        if mainWindowController == nil {
-            mainWindowController = MainWindowController(store: store)
-        }
-        mainWindowController?.open(selecting: kind)
-    }
-
-    @objc private func openMainWindowFromMenu() {
-        openMainWindow(selecting: nil)
     }
 
     @objc private func quitFromMenu() {

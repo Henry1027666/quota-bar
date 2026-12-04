@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import SwiftUI
+import ScreenCaptureKit
 import Testing
 @testable import QuotaBar
 
@@ -111,7 +112,7 @@ private func sampleSeries() -> [ChartSeries] {
                         color: ProviderKind.codex.tint, isPrimary: true)
         ]),
         size: CGSize(width: 640, height: 200)))
-    #expect(coloredPixelCount(gridRep) > 50, "近一年点阵图应画出格子")
+    #expect(coloredPixelCount(gridRep) > 50, "全历史点阵图应画出格子")
 }
 
 /// 堆叠柱的各模型分段必须异色——若糊成同一色就无法分辨模型占比（这正是改堆叠要解决的问题）。
@@ -199,4 +200,147 @@ private func sampleSeries() -> [ChartSeries] {
         MultiSeriesTrendChart(series: series, tint: ProviderKind.codex.tint),
         size: CGSize(width: 640, height: 240)))
     #expect(rep.pixelsWide > 0)
+}
+
+
+@MainActor
+private func horizontalScrollView(in view: NSView) -> NSScrollView? {
+    if let scrollView = view as? NSScrollView,
+       let document = scrollView.documentView,
+       document.bounds.width > scrollView.contentView.bounds.width {
+        return scrollView
+    }
+    return view.subviews.lazy.compactMap { horizontalScrollView(in: $0) }.first
+}
+
+@MainActor
+private func renderVisibleWindow<V: View>(
+    _ view: V,
+    size: CGSize,
+    ready: ((NSView) -> Bool)? = nil
+) async throws -> NSBitmapImageRep? {
+    let window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
+                          styleMask: [.borderless], backing: .buffered, defer: false)
+    window.hasShadow = false
+    let hosting = NSHostingView(rootView: view.frame(width: size.width, height: size.height))
+    window.contentView = hosting
+    window.orderFront(nil)
+    defer { window.orderOut(nil) }
+    try await Task.sleep(for: .seconds(1))
+    if let ready {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !ready(hosting) && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(ready(hosting), "累计活动图应完成布局并支持横向滚动")
+    }
+    window.displayIfNeeded()
+    let content = try await SCShareableContent.currentProcess
+    guard let capturedWindow = content.windows.first(where: { $0.windowID == CGWindowID(window.windowNumber) }) else {
+        return nil
+    }
+    let configuration = SCStreamConfiguration()
+    configuration.width = Int(size.width * 2)
+    configuration.height = Int(size.height * 2)
+    let image = try await SCScreenshotManager.captureImage(
+        contentFilter: SCContentFilter(desktopIndependentWindow: capturedWindow),
+        configuration: configuration
+    )
+    return NSBitmapImageRep(cgImage: image)
+}
+
+/// 单菜单栏面板直接呈现额度、账户、四项统计口径控件与活动图，不依赖独立详情窗口。
+@MainActor
+@Test func dashboardRendersUnifiedLiquidGlassPanel() async throws {
+    let cal = Calendar(identifier: .gregorian)
+    let today = cal.startOfDay(for: Date())
+    let daily = (0..<365).map { index in
+        DailyTokenUsage(
+            day: cal.date(byAdding: .day, value: index - 364, to: today)!,
+            tokens: (index % 9 + 1) * 180_000
+        )
+    }
+    var snapshot = ProviderSnapshot(
+        kind: .deepSeek,
+        plan: "Pro 5x",
+        account: "developer@example.com",
+        windows: [QuotaWindow(title: "周限额", used: 3, limit: 100, resetAt: Date().addingTimeInterval(3 * 86400))],
+        balances: [MoneyBalance(label: "积分余额", amount: 128, currency: "credits")],
+        tokenUsage: daily.last?.tokens,
+        requestCount: nil,
+        updatedAt: Date(),
+        message: nil
+    )
+    snapshot.dailyTokens = Array(daily.suffix(30))
+    snapshot.allDailyTokens = daily
+    snapshot.allTimeTokens = daily.reduce(0) { $0 + $1.tokens }
+    snapshot.dailyTokensByModel = [ModelTokenSeries(model: "deepseek-v4", points: daily)]
+    let store = QuotaStore(
+        providers: [],
+        initialStates: [
+            .codex: .notDetected,
+            .kimi: .notDetected,
+            .deepSeek: .ready(snapshot)
+        ]
+    )
+    let rep = try #require(await renderVisibleWindow(
+        DashboardView(store: store, initialSelection: .deepSeek).preferredColorScheme(.dark),
+        size: DashboardView.panelSize,
+        ready: { horizontalScrollView(in: $0) != nil }
+    ))
+    #expect(coloredPixelCount(rep) > 500, "统一面板应渲染出额度、Token 数字与活动图")
+    #expect(distinctColorClusters(rep) >= 2, "额度进度条与活动图应呈现各自的颜色")
+
+    let settingsRep = try #require(await renderVisibleWindow(
+        DashboardView(store: store, initialShowSettings: true).preferredColorScheme(.light),
+        size: DashboardView.settingsSize
+    ))
+    #expect(coloredPixelCount(settingsRep) > 100, "设置应在同一面板内渲染为独立页面")
+}
+
+@MainActor
+@Test func deepSeekBillingAndActivityFitThePopover() async throws {
+    let calendar = Calendar(identifier: .gregorian)
+    let today = calendar.startOfDay(for: Date())
+    let days = (0..<365).compactMap { calendar.date(byAdding: .day, value: -364 + $0, to: today) }
+    var snapshot = ProviderSnapshot(
+        kind: .deepSeek, plan: "API", account: nil, windows: [],
+        balances: ["API 余额", "赠送余额", "今日消费", "近30天消费", "累计消费"].flatMap { label in
+            ["CNY", "USD"].map { MoneyBalance(label: label, amount: 128.50, currency: $0) }
+        },
+        tokenUsage: 240_000, requestCount: 128, updatedAt: Date(), message: nil
+    )
+    snapshot.allDailyTokens = days.map { DailyTokenUsage(day: $0, tokens: 240_000) }
+    snapshot.dailyCosts = ["CNY", "USD"].flatMap { currency in
+        days.suffix(30).map { DailyCost(day: $0, amount: 4.5, currency: currency) }
+    }
+    let store = QuotaStore(providers: [], initialStates: [.deepSeek: .ready(snapshot)])
+
+    var requestedSize: CGSize?
+    var layout: (requiredHeight: CGFloat, availableHeight: CGFloat, showsVerticalScroller: Bool)?
+    _ = try #require(await renderVisibleWindow(
+        DashboardView(store: store, initialSelection: .deepSeek, onResize: { requestedSize = $0 }),
+        size: DashboardView.panelSize,
+        ready: { view in
+            var parent = horizontalScrollView(in: view)?.superview
+            while let current = parent {
+                if let scrollView = current as? NSScrollView, let document = scrollView.documentView {
+                    layout = (document.bounds.height, scrollView.contentView.bounds.height,
+                              scrollView.hasVerticalScroller && scrollView.verticalScroller?.isHidden == false)
+                    return true
+                }
+                parent = current.superview
+            }
+            return false
+        }
+    ))
+    let measured = try #require(layout)
+    #expect(measured.requiredHeight <= measured.availableHeight + 1,
+            "DeepSeek needs \(measured.requiredHeight) pt in a \(measured.availableHeight) pt viewport")
+    #expect(!measured.showsVerticalScroller)
+
+    let size = try #require(requestedSize)
+    let removedHeight = DashboardView.panelSize.height - size.height
+    #expect(removedHeight > 0)
+    #expect(abs(removedHeight - (measured.availableHeight - measured.requiredHeight)) <= 2)
 }

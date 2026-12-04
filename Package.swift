@@ -15,7 +15,7 @@ let package = Package(
         // 随 app 一起编译，用户无需安装 Homebrew 或任何外部依赖。
         // 源码：facebook/zstd v1.5.7，BSD/GPLv2 双许可，见 Sources/CZstd/LICENSE。
         .target(name: "CZstd", path: "Sources/CZstd"),
-        .executableTarget(name: "QuotaBar", dependencies: ["CZstd"]),
+        .executableTarget(name: "QuotaBar", dependencies: ["CZstd"], resources: [.copy("Brands")]),
         .testTarget(
             name: "QuotaBarTests",
             dependencies: ["QuotaBar", .product(name: "Testing", package: "swift-testing")]

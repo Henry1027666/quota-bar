@@ -90,14 +90,14 @@ import Testing
     let snapshot = try await provider.fetch()
     print("DSH-PROBE balances=\(displayBalances(kind: .deepSeek, snapshot: snapshot))")
     print("DSH-PROBE today=\(String(describing: snapshot.tokenUsage)) req=\(String(describing: snapshot.requestCount))")
-    print("DSH-PROBE last365=\(String(describing: snapshot.last365Tokens))")
+    print("DSH-PROBE allTime=\(String(describing: snapshot.allTimeTokens))")
     print("DSH-PROBE dailyDays=\(snapshot.dailyTokens?.count ?? 0) models=\(snapshot.dailyTokensByModel?.count ?? 0)")
     for m in snapshot.dailyTokensByModel ?? [] {
         print("DSH-PROBE model=\(m.model) total=\(m.total)")
     }
     #expect(!snapshot.balances.isEmpty, "应拿到余额")
     #expect(snapshot.dailyTokens != nil, "应拿到逐日用量")
-    #expect((snapshot.last365Tokens ?? 0) > 0, "应拿到近一年合计")
+    #expect((snapshot.allTimeTokens ?? 0) > 0, "应拿到全历史累计")
 }
 
 // MARK: - DSH 会话日志（zstd）按日归集

@@ -99,6 +99,26 @@ enum DSHSessionLogs {
         }
     }
 
+    /// 全历史逐日用量；官方 provider 只补平台近 30 天覆盖之外的历史，避免重复计数。
+    static func allDailyTokens(root: URL, includeOfficialBefore officialCutoff: Date? = nil,
+                               now: Date = Date()) -> [DailyTokenUsage] {
+        let cal = Calendar(identifier: .gregorian)
+        let dayStart = cal.startOfDay(for: now)
+        let include = makeInclude(officialCutoff: officialCutoff, cal: cal)
+        var perDay: [Date: Int] = [:]
+        for point in allPoints(root: root, since: .distantPast) where include(point) {
+            let day = cal.startOfDay(for: point.at)
+            guard day <= dayStart else { continue }
+            perDay[day, default: 0] += point.tokens
+        }
+        guard let firstDay = perDay.keys.min() else { return [] }
+        let days = (cal.dateComponents([.day], from: firstDay, to: dayStart).day ?? 0) + 1
+        return (0..<max(days, 0)).compactMap { offset in
+            guard let day = cal.date(byAdding: .day, value: offset, to: firstDay) else { return nil }
+            return DailyTokenUsage(day: day, tokens: perDay[day] ?? 0)
+        }
+    }
+
     /// 最近 days 天逐日用量，按模型拆分（只含有数据的模型，按合计降序）。
     /// `includeOfficialBefore:` 语义与 `dailyTokens` 相同。
     static func dailyTokensByModel(root: URL, days: Int, includeOfficialBefore officialCutoff: Date? = nil,

@@ -35,6 +35,9 @@ import Testing
     #expect(totals.today == 1500)
     #expect(totals.last7 == 1500)
     #expect(totals.last30 == 1700)
+    let allDaily = KimiCodeLocalLogs.allDailyTokens(sessionsRoot: sessions, now: now)
+    #expect(allDaily.count == 41)
+    #expect(allDaily.reduce(0) { $0 + $1.tokens } == 10700)
 
     try FileManager.default.removeItem(at: root)
 }
