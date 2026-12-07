@@ -18,12 +18,22 @@ enum UsageTrendData {
                 CodexLocalLogs.dailyTokens(sessionsRoot: codexSessions, days: days, now: endDay)
             }.value
             return result.contains(where: { $0.tokens > 0 }) ? result : nil
+        case .claude:
+            let result = await Task.detached {
+                ClaudeLocalLogs.dailyTokens(projectsRoot: claudeProjects, days: days, now: endDay)
+            }.value
+            return result.contains(where: { $0.tokens > 0 }) ? result : nil
+        case .gemini:
+            let result = await Task.detached {
+                GeminiLocalLogs.dailyTokens(geminiRoot: geminiRoot, days: days, now: endDay)
+            }.value
+            return result.contains(where: { $0.tokens > 0 }) ? result : nil
         case .kimi:
             let result = await Task.detached {
                 KimiCodeLocalLogs.dailyTokens(sessionsRoot: kimiSessions, days: days, now: endDay)
             }.value
             return result.contains(where: { $0.tokens > 0 }) ? result : nil
-        case .deepSeek:
+        case .deepSeek, .zcode:
             guard let daily = snapshot?.allDailyTokens ?? snapshot?.dailyTokens else { return nil }
             return slice(daily: daily, days: days, endingOn: endDay)
         }
@@ -38,12 +48,22 @@ enum UsageTrendData {
                 CodexLocalLogs.allDailyTokens(sessionsRoot: codexSessions)
             }.value
             return result.isEmpty ? nil : result
+        case .claude:
+            let result = await Task.detached {
+                ClaudeLocalLogs.allDailyTokens(projectsRoot: claudeProjects)
+            }.value
+            return result.isEmpty ? nil : result
+        case .gemini:
+            let result = await Task.detached {
+                GeminiLocalLogs.allDailyTokens(geminiRoot: geminiRoot)
+            }.value
+            return result.isEmpty ? nil : result
         case .kimi:
             let result = await Task.detached {
                 KimiCodeLocalLogs.allDailyTokens(sessionsRoot: kimiSessions)
             }.value
             return result.isEmpty ? nil : result
-        case .deepSeek:
+        case .deepSeek, .zcode:
             return snapshot?.dailyTokens
         }
     }
@@ -56,12 +76,22 @@ enum UsageTrendData {
                 CodexLocalLogs.hourlyTokens(sessionsRoot: codexSessions, on: day)
             }.value
             return result.contains(where: { $0.tokens > 0 }) ? result : nil
+        case .claude:
+            let result = await Task.detached {
+                ClaudeLocalLogs.hourlyTokens(projectsRoot: claudeProjects, on: day)
+            }.value
+            return result.contains(where: { $0.tokens > 0 }) ? result : nil
+        case .gemini:
+            let result = await Task.detached {
+                GeminiLocalLogs.hourlyTokens(geminiRoot: geminiRoot, on: day)
+            }.value
+            return result.contains(where: { $0.tokens > 0 }) ? result : nil
         case .kimi:
             let result = await Task.detached {
                 KimiCodeLocalLogs.hourlyTokens(sessionsRoot: kimiSessions, on: day)
             }.value
             return result.contains(where: { $0.tokens > 0 }) ? result : nil
-        case .deepSeek:
+        case .deepSeek, .zcode:
             // 逐小时只在「今天」拉取（网页接口口径），历史日期没有数据
             guard Calendar.current.isDateInToday(day) else { return nil }
             return snapshot?.hourlyTokens
@@ -78,12 +108,22 @@ enum UsageTrendData {
                 CodexLocalLogs.dailyTokensByModel(sessionsRoot: codexSessions, days: days, now: endDay)
             }.value
             return result.isEmpty ? nil : result
+        case .claude:
+            let result = await Task.detached {
+                ClaudeLocalLogs.dailyTokensByModel(projectsRoot: claudeProjects, days: days, now: endDay)
+            }.value
+            return result.isEmpty ? nil : result
+        case .gemini:
+            let result = await Task.detached {
+                GeminiLocalLogs.dailyTokensByModel(geminiRoot: geminiRoot, days: days, now: endDay)
+            }.value
+            return result.isEmpty ? nil : result
         case .kimi:
             let result = await Task.detached {
                 KimiCodeLocalLogs.dailyTokensByModel(sessionsRoot: kimiSessions, days: days, now: endDay)
             }.value
             return result.isEmpty ? nil : result
-        case .deepSeek:
+        case .deepSeek, .zcode:
             // 快照的模型序列按近 30 天日期轴铺开，需切到与 daily 相同的窗口
             guard let byModel = snapshot?.dailyTokensByModel else { return nil }
             return sliceByModel(byModel, days: days, endingOn: endDay)
@@ -99,12 +139,22 @@ enum UsageTrendData {
                 CodexLocalLogs.hourlyTokensByModel(sessionsRoot: codexSessions, on: day)
             }.value
             return result.isEmpty ? nil : result
+        case .claude:
+            let result = await Task.detached {
+                ClaudeLocalLogs.hourlyTokensByModel(projectsRoot: claudeProjects, on: day)
+            }.value
+            return result.isEmpty ? nil : result
+        case .gemini:
+            let result = await Task.detached {
+                GeminiLocalLogs.hourlyTokensByModel(geminiRoot: geminiRoot, on: day)
+            }.value
+            return result.isEmpty ? nil : result
         case .kimi:
             let result = await Task.detached {
                 KimiCodeLocalLogs.hourlyTokensByModel(sessionsRoot: kimiSessions, on: day)
             }.value
             return result.isEmpty ? nil : result
-        case .deepSeek:
+        case .deepSeek, .zcode:
             guard Calendar.current.isDateInToday(day) else { return nil }
             guard let byModel = snapshot?.hourlyTokensByModel, !byModel.isEmpty else { return nil }
             return byModel
@@ -148,6 +198,8 @@ enum UsageTrendData {
 
     private static let codexSessions = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent(".codex/sessions")
+    private static let claudeProjects = ClaudeLocalLogs.defaultProjectsRoot()
+    private static let geminiRoot = GeminiLocalLogs.defaultGeminiRoot()
     private static let kimiSessions = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent(".kimi-code/sessions")
 }

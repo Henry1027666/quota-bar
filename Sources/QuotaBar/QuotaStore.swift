@@ -18,7 +18,10 @@ final class QuotaStore: ObservableObject {
     private var refreshTask: Task<Void, Never>?
 
     init(
-        providers: [any QuotaProvider] = [CodexProvider(), KimiProvider(), DeepSeekProvider()],
+        providers: [any QuotaProvider] = [
+            CodexProvider(), ClaudeProvider(), GeminiProvider(),
+            KimiProvider(), ZCodeProvider(), DeepSeekProvider()
+        ],
         initialStates: [ProviderKind: ProviderState]? = nil
     ) {
         self.providers = providers

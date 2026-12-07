@@ -1,6 +1,21 @@
 # Quota Bar
 
-原生 macOS 菜单栏额度面板（SwiftUI，LSUIElement 无 Dock 图标）。自动读取本机已有认证，不要求录入账号或密钥。
+**中文** | [English](README_EN.md)
+
+原生 macOS 菜单栏额度面板（SwiftUI，LSUIElement 无 Dock 图标）。自动读取本机已有认证，不要求录入账号或密钥，支持右上角一键切换中英文。
+
+<table>
+  <tr>
+    <td align="center">
+      <img src="docs/screenshots/summary-light-zh.png" width="380" alt="汇总面板（浅色中文）" /><br />
+      <sub><b>多厂商汇总面板（浅色 · 中文）</b></sub>
+    </td>
+    <td align="center">
+      <img src="docs/screenshots/provider-zcode-en.png" width="380" alt="单厂商额度与模型堆叠柱图（深色英文）" /><br />
+      <sub><b>单厂商额度 & 分模型堆叠图（深色 · English）</b></sub>
+    </td>
+  </tr>
+</table>
 
 ## 界面
 
@@ -15,6 +30,11 @@ Token 活动提供四种口径：每日（近 30 天逐日）、每周（近 12 
 ## 当前支持
 
 * **Codex**：5 小时 / 周额度与重置时间、积分余额和可用重置卡；token 用量由本地会话日志（`~/.codex/sessions`）逐日精确统计
+* **Claude Code**：自动发现本机登录态（环境变量 `CLAUDE_CODE_OAUTH_TOKEN`、`~/.claude/.credentials.json` 或 macOS 钥匙串 `Claude Code-credentials`），展示 5 小时 / 周限额、分模型周限额与 Extra Usage；token 用量由本地会话日志（`~/.claude/projects/**/*.jsonl`）按 `message.id` 全局去重并精确统计（兼容顶层计数与 `iterations[]` 结构）。
+  > 提示：已使用终端版 **Claude Code CLI** 的用户开箱即用；若仅使用 **Claude Desktop（Cowork）**，其登录态位于 Electron 私有加密存储，Quota Bar 会先自动展示本地 Token 统计，在终端执行一次 `claude login` 后刷新即可同步点亮 5 小时 / 周限额条。
+* **Gemini（Antigravity / Gemini CLI）**：自动合并统计 Antigravity（`~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl`）与 Gemini CLI（`~/.gemini/tmp/*/chats/session-*.json`）的本地会话 Token 用量及按模型拆分；若本机存在 Google Cloud Code Assist（Standard / Enterprise）OAuth 凭据（`~/.gemini/oauth_creds.json` 或钥匙串 `gemini-cli-oauth`），同步展示各模型配额条与重置时间。
+  > 说明：Google 已停用 Gemini CLI 个人账号的 `Sign in with Google`（个人用户统一迁移至 Antigravity，且 Antigravity / Gemini API Key 暂未开放公开配额接口），因此个人账号默认展示精确本地 Token 统计与分模型堆叠图。
+* **ZCode（智谱 Z.ai / BigModel Coding Plan）**：自动读取 `~/.zcode/v2/provider_config.json`（也支持 `ZAI_API_KEY` / `BIGMODEL_API_KEY`），自动区分国际站（`api.z.ai`）与中国站（`open.bigmodel.cn`），展示 5 小时 / 周限额、月度 MCP 配额、套餐等级，以及近 30 天逐日 / 今日逐小时按模型拆分的 Token 用量。
 * **Kimi Code**：同时发现 `~/.kimi-code`（VS Code 扩展 / 新版客户端）和 `~/.kimi`（旧版 CLI），
   展示 5 小时 / 周 / 月额度、Extra Usage 余额；token 用量由本地会话日志（`~/.kimi-code/sessions`）逐日精确统计
 * **DeepSeek**：**登录凭据直接取自 DeepSeek Harness（`~/.dsh/.credentials.yaml`）**，

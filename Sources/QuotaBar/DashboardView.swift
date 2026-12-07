@@ -13,7 +13,7 @@ private struct ProviderTabFrames: PreferenceKey {
 
 struct DashboardView: View {
     static let panelSize = CGSize(width: 468, height: 624)
-    static let settingsSize = CGSize(width: panelSize.width, height: 332)
+    static let settingsSize = CGSize(width: panelSize.width, height: 368)
     private static let activityHeight: CGFloat = 202
     private static let panelInset: CGFloat = 16
 
@@ -27,17 +27,20 @@ struct DashboardView: View {
     @State private var dragPagePosition: CGFloat?
     @GestureState private var isDraggingProvider = false
     @State private var providerCardHeight: CGFloat = 0
+    @AppStorage(AppLanguage.storageKey) private var appLanguage: AppLanguage = .zh
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(
         store: QuotaStore,
         initialSelection: ProviderKind? = nil,
+        initialPeriod: TrendPeriod = .all,
         initialShowSettings: Bool = false,
         onResize: @escaping (CGSize) -> Void = { _ in }
     ) {
         self.store = store
         self.onResize = onResize
         _selection = State(initialValue: initialSelection)
+        _period = State(initialValue: initialPeriod)
         _showSettings = State(initialValue: initialShowSettings)
     }
 
@@ -79,6 +82,7 @@ struct DashboardView: View {
             }
         }
         .padding(Self.panelInset)
+        .environment(\.locale, appLanguage.locale)
         .animation(reduceMotion ? nil : AppMotion.page, value: showSettings)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task { await store.refresh() }
@@ -133,9 +137,13 @@ struct DashboardView: View {
         ScrollView {
             if visibleKinds.isEmpty {
                 ContentUnavailableView(
-                    "未发现可用厂商",
+                    L10n.text("未发现可用厂商", "No Providers Detected", lang: appLanguage),
                     systemImage: "chart.bar.xaxis",
-                    description: Text("登录 Codex、Kimi Code 或 DeepSeek Harness。")
+                    description: Text(L10n.text(
+                        "登录 Codex、Kimi Code 或 DeepSeek Harness。",
+                        "Sign in to Codex, Kimi Code, or DeepSeek Harness.",
+                        lang: appLanguage
+                    ))
                 )
                 .frame(minHeight: viewportHeight)
             } else {
@@ -220,7 +228,7 @@ struct DashboardView: View {
         GlassEffectContainer(spacing: 0) {
             HStack(spacing: 8) {
                 HStack(spacing: 2) {
-                    tab("汇总", kind: nil)
+                    tab(L10n.text("汇总", "Summary", lang: appLanguage), kind: nil)
                     ForEach(visibleKinds) { kind in
                         tab(kind.name, kind: kind)
                     }
@@ -243,8 +251,9 @@ struct DashboardView: View {
                 .onPreferenceChange(ProviderTabFrames.self) { tabFrames = $0 }
                 .contentShape(.capsule)
                 .simultaneousGesture(providerDragGesture)
+                .animation(reduceMotion ? nil : AppMotion.selection, value: highlightedKind)
                 .accessibilityElement(children: .contain)
-                .accessibilityLabel("厂商导航")
+                .accessibilityLabel(L10n.text("厂商导航", "Providers", lang: appLanguage))
 
                 Spacer(minLength: 0)
                 panelActions
@@ -254,24 +263,31 @@ struct DashboardView: View {
 
     private func tab(_ title: String, kind: ProviderKind?) -> some View {
         let selected = highlightedKind == kind
+        let showTitle = kind == nil || selected
         return Button {
             select(kind)
         } label: {
             HStack(spacing: 5) {
                 if let kind {
                     ProviderLogo(kind: kind)
+                        .opacity(selected ? 1 : 0.72)
                 }
-                Text(title)
-                    .lineLimit(1)
+                if showTitle {
+                    Text(title)
+                        .lineLimit(1)
+                        .transition(reduceMotion ? .identity : .opacity.combined(with: .scale(scale: 0.92, anchor: .leading)))
+                }
             }
             .font(.callout.weight(.medium))
             .foregroundStyle(selected ? .primary : .secondary)
-            .padding(.horizontal, 8)
+            .padding(.horizontal, showTitle ? 9 : 7)
             .frame(minHeight: 30)
             .fixedSize(horizontal: true, vertical: false)
             .contentShape(Capsule())
         }
         .buttonStyle(AppPressButtonStyle())
+        .help(title)
+        .accessibilityLabel(title)
         .background {
             GeometryReader { geometry in
                 Color.clear.preference(
@@ -288,7 +304,7 @@ struct DashboardView: View {
             TokenSummaryCard(kinds: visibleKinds, states: store.states)
 
             VStack(alignment: .leading, spacing: 6) {
-                Text("厂商用量").font(.headline)
+                Text(L10n.text("厂商用量", "Providers", lang: appLanguage)).font(.headline)
                 ForEach(visibleKinds) { kind in
                     Button {
                         select(kind)
@@ -343,11 +359,11 @@ struct DashboardView: View {
             } else if let balance = snapshot.balances.first(where: { $0.label == "API 余额" }) {
                 Text(balanceText(balance)).monospacedDigit()
             } else {
-                Text(snapshot.plan ?? "已连接")
+                Text(snapshot.plan ?? L10n.text("已连接", "Connected", lang: appLanguage))
             }
-        case .unavailable: Text("暂不可用")
-        case .notDetected: Text("未连接")
-        case .loading, .none: Text("正在检测")
+        case .unavailable: Text(L10n.text("暂不可用", "Unavailable", lang: appLanguage))
+        case .notDetected: Text(L10n.text("未连接", "Not Connected", lang: appLanguage))
+        case .loading, .none: Text(L10n.text("正在检测", "Checking", lang: appLanguage))
         }
     }
 
@@ -378,17 +394,19 @@ struct DashboardView: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .dashboardCard()
+            } else if snapshot.windows.isEmpty && kind == .claude {
+                QuotaSetupHintCard(kind: kind)
             }
             let daily = snapshot.dailyTokens ?? []
             let hasDailyUsage = daily.contains { $0.tokens > 0 }
             if isDeepSeekAPI || (!snapshot.windows.isEmpty && hasDailyUsage) {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("近 30 天 Token 用量").font(.headline)
+                    Text(L10n.text("近 30 天 Token 用量", "Last 30 Days Tokens", lang: appLanguage)).font(.headline)
                     Group {
                         if hasDailyUsage {
                             TokenSparkline(daily: daily)
                         } else {
-                            Text("暂无 Token 记录")
+                            Text(L10n.text("暂无 Token 记录", "No token records", lang: appLanguage))
                                 .font(.callout)
                                 .foregroundStyle(.secondary)
                         }
@@ -404,7 +422,8 @@ struct DashboardView: View {
         case .loading, .none:
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
-                Text("正在检测 \(kind.name)…").foregroundStyle(.secondary)
+                Text(L10n.text("正在检测 \(kind.name)…", "Checking \(kind.name)…", lang: appLanguage))
+                    .foregroundStyle(.secondary)
             }
             .dashboardCard()
         case .notDetected:
@@ -427,11 +446,11 @@ struct DashboardView: View {
         GeometryReader { geometry in
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Text("Token 活动").font(.headline)
+                    Text(L10n.text("Token 活动", "Token Activity", lang: appLanguage)).font(.headline)
                     Spacer()
-                    Picker("统计口径", selection: $period) {
+                    Picker(L10n.text("统计口径", "Period", lang: appLanguage), selection: $period) {
                         ForEach(TrendPeriod.allCases) { item in
-                            Text(item.title).tag(item)
+                            Text(L10n.periodTitle(item, lang: appLanguage)).tag(item)
                         }
                     }
                     .labelsHidden()
@@ -454,22 +473,34 @@ struct DashboardView: View {
     private var panelActions: some View {
         HStack(spacing: 6) {
             Button {
+                withAnimation(reduceMotion ? nil : AppMotion.selection) {
+                    appLanguage = appLanguage.toggled
+                }
+            } label: {
+                Text(appLanguage.toggleLabel)
+                    .font(.caption.weight(.semibold))
+                    .frame(minWidth: 20, minHeight: 16)
+            }
+            .help(L10n.switchLanguageHelp(appLanguage))
+            .accessibilityLabel(L10n.switchLanguageHelp(appLanguage))
+
+            Button {
                 Task { await store.refresh(force: true) }
             } label: {
-                Label("刷新", systemImage: "arrow.clockwise")
+                Label(L10n.text("刷新", "Refresh", lang: appLanguage), systemImage: "arrow.clockwise")
                     .labelStyle(.iconOnly)
                     .symbolEffect(.rotate, isActive: store.isRefreshing && !reduceMotion)
             }
-            .help("刷新")
+            .help(L10n.text("刷新", "Refresh", lang: appLanguage))
             .disabled(store.isRefreshing)
 
             Button {
                 setSettings(true)
             } label: {
-                Label("设置", systemImage: "gearshape")
+                Label(L10n.text("设置", "Settings", lang: appLanguage), systemImage: "gearshape")
                     .labelStyle(.iconOnly)
             }
-            .help("设置")
+            .help(L10n.text("设置", "Settings", lang: appLanguage))
             .keyboardShortcut(",", modifiers: .command)
         }
         .buttonStyle(.glass)
@@ -511,7 +542,8 @@ private struct ProviderCardHeight: PreferenceKey {
 
 private extension View {
     func dashboardCard(minimumHeight: CGFloat? = nil, measureProviderCard: Bool = false) -> some View {
-        padding(12)
+        let cardShape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        return padding(12)
             .frame(maxWidth: .infinity, alignment: .topLeading)
             .fixedSize(horizontal: false, vertical: measureProviderCard)
             .background {
@@ -522,10 +554,10 @@ private extension View {
                 }
             }
             .frame(minHeight: minimumHeight, alignment: .topLeading)
-            .background(.background.secondary, in: .rect(cornerRadius: 14))
+            .background(.background.secondary, in: cardShape)
             .overlay {
-                RoundedRectangle(cornerRadius: 14)
-                    .strokeBorder(.separator.opacity(0.55))
+                cardShape
+                    .strokeBorder(.separator.opacity(0.45), lineWidth: 0.75)
                     .allowsHitTesting(false)
             }
     }
@@ -551,26 +583,117 @@ private struct ProviderLogo: View {
     }
 }
 
+/// 当 Claude Code 或 Gemini 仅读取到本地日志、尚未检测到终端 CLI 的 OAuth 凭据时，
+/// 首次切到对应厂商页展示一次性引导提示卡片（支持一键复制终端登录命令与「不再提示」）。
+private struct QuotaSetupHintCard: View {
+    let kind: ProviderKind
+    @AppStorage(AppLanguage.storageKey) private var appLanguage: AppLanguage = .zh
+    @AppStorage("dismissedClaudeQuotaHint") private var dismissedClaude = false
+    @AppStorage("dismissedGeminiQuotaHint") private var dismissedGemini = false
+    @State private var copied = false
+
+    private var isDismissed: Bool {
+        kind == .claude ? dismissedClaude : dismissedGemini
+    }
+
+    private var command: String {
+        kind == .claude ? "claude login" : "gemini"
+    }
+
+    var body: some View {
+        if !isDismissed {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: "lightbulb")
+                        .foregroundStyle(kind.tint)
+                    Text(title)
+                        .font(.callout.weight(.semibold))
+                    Spacer()
+                }
+                Text(description)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 8) {
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(command, forType: .string)
+                        copied = true
+                        Task {
+                            try? await Task.sleep(for: .seconds(1.8))
+                            copied = false
+                        }
+                    } label: {
+                        Label(
+                            copied
+                                ? L10n.text("已复制 \(command)", "Copied \(command)", lang: appLanguage)
+                                : L10n.text("复制 \(command)", "Copy \(command)", lang: appLanguage),
+                            systemImage: copied ? "checkmark" : "doc.on.doc"
+                        )
+                        .font(.caption.weight(.medium))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+
+                    Spacer()
+
+                    Button(L10n.text("我知道了", "Got it", lang: appLanguage)) {
+                        if kind == .claude { dismissedClaude = true }
+                        else { dismissedGemini = true }
+                    }
+                    .buttonStyle(.plain)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+            }
+            .dashboardCard()
+        }
+    }
+
+    private var title: String {
+        if kind == .claude {
+            return L10n.text("如何显示 5 小时 / 周限额？", "How to show 5h & weekly quotas?", lang: appLanguage)
+        }
+        return L10n.text("如何显示 Gemini 模型配额？", "How to show Gemini model quotas?", lang: appLanguage)
+    }
+
+    private var description: String {
+        if kind == .claude {
+            return L10n.text(
+                "当前仅检测到本地会话日志（如 Claude Desktop）。在终端运行一次 claude login 生成 OAuth 凭据后点击刷新，即可自动展示订阅限额与重置倒计时。",
+                "Only local session logs were found (e.g. from Claude Desktop). Run claude login once in Terminal and refresh to display live 5h/weekly quotas.",
+                lang: appLanguage
+            )
+        }
+        return L10n.text(
+            "当前正在统计本地 Token 用量。在终端运行 gemini 并执行 /auth 选择「Login with Google」（API Key 模式无配额接口），刷新后即可显示各模型配额条。",
+            "Currently tracking local token usage. Run gemini in Terminal and use /auth → Login with Google (API Key mode has no quota endpoint), then refresh to show per-model quotas.",
+            lang: appLanguage
+        )
+    }
+}
+
 private struct QuotaCard: View {
     let snapshot: ProviderSnapshot
     let totals: (today: Int, week: Int, month: Int, all: Int)?
     let minimumHeight: CGFloat
+    @AppStorage(AppLanguage.storageKey) private var appLanguage: AppLanguage = .zh
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("限额").font(.headline)
+            Text(L10n.text("限额", "Quotas", lang: appLanguage)).font(.headline)
             ForEach(snapshot.windows) { window in
                 QuotaRow(window: window, tint: snapshot.kind.tint)
             }
 
             if let totals {
                 Divider()
-                Text("Token 用量").font(.caption).foregroundStyle(.secondary)
+                Text(L10n.text("Token 用量", "Token Usage", lang: appLanguage)).font(.caption).foregroundStyle(.secondary)
                 HStack(alignment: .top, spacing: 8) {
-                    tokenStat("今日", totals.today)
-                    tokenStat("本周", totals.week)
-                    tokenStat("本月", totals.month)
-                    tokenStat("累计", totals.all)
+                    tokenStat(L10n.text("今日", "Today", lang: appLanguage), totals.today)
+                    tokenStat(L10n.text("本周", "Week", lang: appLanguage), totals.week)
+                    tokenStat(L10n.text("本月", "Month", lang: appLanguage), totals.month)
+                    tokenStat(L10n.text("累计", "All", lang: appLanguage), totals.all)
                 }
             }
         }
@@ -581,11 +704,12 @@ private struct QuotaCard: View {
 private struct AccountCard: View {
     let snapshot: ProviderSnapshot
     let minimumHeight: CGFloat
+    @AppStorage(AppLanguage.storageKey) private var appLanguage: AppLanguage = .zh
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("账户").font(.headline)
-            Text(snapshot.plan ?? "已连接")
+            Text(L10n.text("账户", "Account", lang: appLanguage)).font(.headline)
+            Text(snapshot.plan ?? L10n.text("已连接", "Connected", lang: appLanguage))
                 .font(.title3.weight(.semibold))
                 .lineLimit(2)
             if let account = snapshot.account {
@@ -599,25 +723,38 @@ private struct AccountCard: View {
             if snapshot.kind == .codex || snapshot.kind == .kimi {
                 Divider()
                 if snapshot.kind == .kimi {
-                    accountValue("加油包余额", kimiWallet)
+                    accountValue(L10n.text("加油包余额", "Booster", lang: appLanguage), kimiWallet)
                 } else if snapshot.planTier != .api {
-                    accountValue("积分余额", codexCredits)
-                    accountValue("额度重置卡", snapshot.codexResetCount.map { "\($0.formatted()) 次" })
+                    accountValue(L10n.text("积分余额", "Credits", lang: appLanguage), codexCredits)
+                    accountValue(
+                        L10n.text("额度重置卡", "Reset Cards", lang: appLanguage),
+                        snapshot.codexResetCount.map {
+                            appLanguage == .zh ? "\($0.formatted()) 次" : $0.formatted()
+                        }
+                    )
                 }
-                accountValue("API 余额", snapshot.balances.first { $0.label == "API 余额" }.map(balanceText))
+                accountValue(
+                    L10n.text("API 余额", "API Balance", lang: appLanguage),
+                    snapshot.balances.first { $0.label == "API 余额" }.map(balanceText)
+                )
             } else if snapshot.kind == .deepSeek && snapshot.planTier == .api {
                 if let requests = snapshot.requestCount {
                     Divider()
-                    accountValue("30 天请求", requests.formatted())
+                    accountValue(L10n.text("30 天请求", "30d Requests", lang: appLanguage), requests.formatted())
                 }
             } else {
                 ForEach(displayBalances(kind: snapshot.kind, snapshot: snapshot), id: \.label) { balance in
-                    metric(balance.label, balance.text)
+                    metric(L10n.balanceLabel(balance.label, lang: appLanguage), balance.text)
                 }
             }
             if let url = snapshot.kind.website {
                 Link(destination: url) {
-                    Label(snapshot.planTier == .api ? "用量控制台" : "账户页", systemImage: "arrow.up.right")
+                    Label(
+                        snapshot.planTier == .api
+                            ? L10n.text("用量控制台", "Usage Console", lang: appLanguage)
+                            : L10n.text("账户页", "Account", lang: appLanguage),
+                        systemImage: "arrow.up.right"
+                    )
                 }
                 .font(.caption)
             }
@@ -634,14 +771,14 @@ private struct AccountCard: View {
     private var codexCredits: String? {
         switch snapshot.codexCreditBalance {
         case .limited(let balance): balance.formatted(.number.precision(.fractionLength(0...2)))
-        case .unlimited: "不限"
+        case .unlimited: L10n.text("不限", "Unlimited", lang: appLanguage)
         case nil: nil
         }
     }
 
     private func accountValue(_ title: String, _ value: String?) -> some View {
         LabeledContent {
-            Text(value ?? "未获取")
+            Text(value ?? L10n.text("未获取", "Unavailable", lang: appLanguage))
                 .fontWeight(value == nil ? .regular : .semibold)
                 .monospacedDigit()
                 .foregroundStyle(value == nil ? .secondary : .primary)
@@ -676,32 +813,40 @@ private struct TokenSummaryCard: View {
     let states: [ProviderKind: ProviderState]
     var wallet: [(label: String, text: String)]? = nil
     var providerCardHeight: CGFloat? = nil
+    @AppStorage(AppLanguage.storageKey) private var appLanguage: AppLanguage = .zh
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let wallet {
-                Text("API 钱包").font(.headline)
+                Text(L10n.text("API 钱包", "API Wallet", lang: appLanguage)).font(.headline)
                 if wallet.isEmpty {
-                    Text("暂无余额数据").font(.caption).foregroundStyle(.secondary)
+                    Text(L10n.text("暂无余额数据", "No balance data", lang: appLanguage))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 } else {
                     let balances = wallet.filter { !$0.label.contains("消费") }
+                        .map { (L10n.balanceLabel($0.label, lang: appLanguage), $0.text) }
                     let spending = wallet.filter { $0.label.contains("消费") }
+                        .map { (L10n.balanceLabel($0.label, lang: appLanguage), $0.text) }
                     if !balances.isEmpty { balanceMetrics(balances) }
                     if !spending.isEmpty { balanceMetrics(spending) }
                 }
                 Divider()
             }
-            Text("Token 用量").font(wallet == nil ? .headline : .caption)
+            Text(L10n.text("Token 用量", "Token Usage", lang: appLanguage))
+                .font(wallet == nil ? .headline : .caption)
                 .foregroundStyle(wallet == nil ? .primary : .secondary)
             if let totals = tokenDeltas(kinds: kinds, states: states) {
                 HStack(spacing: 12) {
-                    tokenStat("今日", totals.today)
-                    tokenStat("本周", totals.week)
-                    tokenStat("本月", totals.month)
-                    tokenStat("累计", totals.all)
+                    tokenStat(L10n.text("今日", "Today", lang: appLanguage), totals.today)
+                    tokenStat(L10n.text("本周", "Week", lang: appLanguage), totals.week)
+                    tokenStat(L10n.text("本月", "Month", lang: appLanguage), totals.month)
+                    tokenStat(L10n.text("累计", "All", lang: appLanguage), totals.all)
                 }
             } else {
-                Text("暂无 Token 记录").font(.callout).foregroundStyle(.secondary)
+                Text(L10n.text("暂无 Token 记录", "No token records", lang: appLanguage))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
             }
         }
         .dashboardCard(minimumHeight: providerCardHeight, measureProviderCard: providerCardHeight != nil)
@@ -725,7 +870,7 @@ private struct TokenSparkline: View {
 
 @MainActor
 private func tokenStat(_ title: String, _ value: Int) -> some View {
-    metric(title, value.formatted(.number.notation(.compactName)))
+    metric(title, L10n.compactTokens(value))
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityValue(value.formatted() + " Token")
 }
@@ -766,29 +911,30 @@ private struct SettingsView: View {
     @State private var launchAtLogin = false
     @State private var launchError: String?
     @AppStorage(QuotaStore.refreshIntervalKey) private var refreshMinutes = 5
+    @AppStorage(AppLanguage.storageKey) private var appLanguage: AppLanguage = .zh
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
                 Button(action: onDone) {
-                    Label("返回", systemImage: "chevron.left")
+                    Label(L10n.text("返回", "Back", lang: appLanguage), systemImage: "chevron.left")
                         .labelStyle(.iconOnly)
                 }
                 .buttonStyle(.glass)
                 .buttonBorderShape(.circle)
-                .help("返回")
+                .help(L10n.text("返回", "Back", lang: appLanguage))
                 .keyboardShortcut(.cancelAction)
 
-                Text("设置")
+                Text(L10n.text("设置", "Settings", lang: appLanguage))
                     .font(.title3.weight(.semibold))
                     .accessibilityAddTraits(.isHeader)
             }
 
             Form {
-                Section("通用") {
+                Section(L10n.text("通用", "General", lang: appLanguage)) {
                     Toggle(isOn: Binding(get: { launchAtLogin }, set: updateLaunchAtLogin)) {
-                        Label("开机启动", systemImage: "power")
+                        Label(L10n.text("开机启动", "Launch at Login", lang: appLanguage), systemImage: "power")
                     }
                     .toggleStyle(.switch)
 
@@ -800,16 +946,25 @@ private struct SettingsView: View {
                     }
 
                     Picker(selection: $refreshMinutes) {
-                        Text("1 分钟").tag(1)
-                        Text("5 分钟").tag(5)
-                        Text("10 分钟").tag(10)
+                        Text(L10n.text("1 分钟", "1 min", lang: appLanguage)).tag(1)
+                        Text(L10n.text("5 分钟", "5 min", lang: appLanguage)).tag(5)
+                        Text(L10n.text("10 分钟", "10 min", lang: appLanguage)).tag(10)
                     } label: {
-                        Label("刷新频率", systemImage: "arrow.clockwise")
+                        Label(L10n.text("刷新频率", "Refresh Interval", lang: appLanguage), systemImage: "arrow.clockwise")
                     }
                     .pickerStyle(.menu)
                     .onChange(of: refreshMinutes) { _, newValue in
                         store.updateRefreshInterval(minutes: newValue)
                     }
+
+                    Picker(selection: $appLanguage) {
+                        ForEach(AppLanguage.allCases) { lang in
+                            Text(lang.displayName).tag(lang)
+                        }
+                    } label: {
+                        Label(L10n.text("语言", "Language", lang: appLanguage), systemImage: "globe")
+                    }
+                    .pickerStyle(.menu)
                 }
 
                 Section {
@@ -824,10 +979,10 @@ private struct SettingsView: View {
                                 .accessibilityHidden(true)
                         }
                     } label: {
-                        Label("DeepSeek 登录", systemImage: "key")
+                        Label(L10n.text("DeepSeek 登录", "DeepSeek Sign-In", lang: appLanguage), systemImage: "key")
                     }
                 } header: {
-                    Text("账户")
+                    Text(L10n.text("账户", "Account", lang: appLanguage))
                 }
             }
             .formStyle(.grouped)
@@ -849,7 +1004,7 @@ private struct SettingsView: View {
             }
             updateLaunchStatus()
         } catch {
-            launchError = "无法更改开机启动设置。"
+            launchError = L10n.text("无法更改开机启动设置。", "Could not update Launch at Login.", lang: appLanguage)
         }
     }
 
@@ -857,7 +1012,11 @@ private struct SettingsView: View {
         let status = SMAppService.mainApp.status
         launchAtLogin = status == .enabled || status == .requiresApproval
         launchError = status == .requiresApproval
-            ? "请在系统设置的「登录项与扩展」中批准 Quota Bar。"
+            ? L10n.text(
+                "请在系统设置的「登录项与扩展」中批准 Quota Bar。",
+                "Approve Quota Bar in System Settings → Login Items & Extensions.",
+                lang: appLanguage
+            )
             : nil
     }
 
@@ -865,14 +1024,14 @@ private struct SettingsView: View {
         switch store.states[.deepSeek] {
         case .ready(let snapshot):
             return snapshot.tokenUsage != nil || snapshot.requestCount != nil
-                ? ("已登录，用量统计开启", .green)
-                : ("已连接", .green)
+                ? (L10n.text("已登录，用量统计开启", "Signed in, usage enabled", lang: appLanguage), .green)
+                : (L10n.text("已连接", "Connected", lang: appLanguage), .green)
         case .notDetected:
-            return ("未检测到 DSH 登录", Color.secondary)
+            return (L10n.text("未检测到 DSH 登录", "DSH login not detected", lang: appLanguage), Color.secondary)
         case .unavailable:
-            return ("登录已失效或不可用", .orange)
+            return (L10n.text("登录已失效或不可用", "Session expired or unavailable", lang: appLanguage), .orange)
         case .loading, .none:
-            return ("检测中…", Color.secondary)
+            return (L10n.text("检测中…", "Checking…", lang: appLanguage), Color.secondary)
         }
     }
 }

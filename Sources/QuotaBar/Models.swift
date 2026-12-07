@@ -2,14 +2,17 @@ import Foundation
 import SwiftUI
 
 enum ProviderKind: String, CaseIterable, Identifiable, Sendable {
-    case codex, kimi, deepSeek
+    case codex, claude, gemini, kimi, zcode, deepSeek
 
     var id: String { rawValue }
 
     var name: String {
         switch self {
         case .codex: "Codex"
+        case .claude: "Claude Code"
+        case .gemini: "Gemini"
         case .kimi: "Kimi Code"
+        case .zcode: "ZCode"
         case .deepSeek: "DeepSeek"
         }
     }
@@ -17,7 +20,10 @@ enum ProviderKind: String, CaseIterable, Identifiable, Sendable {
     var tint: Color {
         switch self {
         case .codex: .blue
+        case .claude: .orange
+        case .gemini: .indigo
         case .kimi: .green
+        case .zcode: .purple
         case .deepSeek: .cyan
         }
     }
@@ -26,7 +32,10 @@ enum ProviderKind: String, CaseIterable, Identifiable, Sendable {
     var website: URL? {
         switch self {
         case .codex: URL(string: "https://chatgpt.com/usage")
+        case .claude: URL(string: "https://claude.ai/settings/usage")
+        case .gemini: URL(string: "https://aistudio.google.com/usage")
         case .kimi: URL(string: "https://www.kimi.com/settings/subscription?tab=quota&from=kfc_console_upgrade")
+        case .zcode: URL(string: "https://z.ai/manage-apikey/subscription")
         case .deepSeek: URL(string: "https://platform.deepseek.com/usage")
         }
     }
