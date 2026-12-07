@@ -110,3 +110,22 @@ swift test
 Copyright © 2026 Hengri Zhang and Runhai He.
 
 本项目采用 [PolyForm Noncommercial License 1.0.0](LICENSE) 许可协议：允许个人免费使用、学习、修改与非商业分发，**禁止任何商业用途**。内置的第三方解压库 `Sources/CZstd` 遵循其原有许可协议（见 [Sources/CZstd/LICENSE](Sources/CZstd/LICENSE)）。
+
+## 支持项目
+
+Quota Bar 完全免费且面向个人非商业使用。如果这个小工具对你的日常开发有帮助，欢迎点一颗 **Star**，也可以自愿请作者喝杯咖啡：
+
+<table>
+  <tr>
+    <td align="center" valign="middle" width="240">
+      <img src="docs/sponsor/wechat-pay.jpg" width="180" alt="微信赞赏码" /><br />
+      <sub><b>微信支付（WeChat Pay）</b></sub>
+    </td>
+    <td valign="middle">
+      <b>银行转账（SEPA / IBAN）</b><br /><br />
+      <b>收款人（Recipient）：</b> <code>Runhai He</code><br />
+      <b>IBAN：</b> <code>LT183250009006188912</code><br />
+      <b>BIC / SWIFT：</b> <code>REVOLT21</code>
+    </td>
+  </tr>
+</table>

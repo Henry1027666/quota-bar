@@ -81,3 +81,22 @@ All credentials are kept strictly in local memory to call the respective provide
 Copyright © 2026 Hengri Zhang and Runhai He.
 
 This project is licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE). Personal, educational, and other noncommercial use, modification, and distribution are permitted; **commercial use is prohibited**. The bundled third-party zstd decoder (`Sources/CZstd`) remains under its own license ([Sources/CZstd/LICENSE](Sources/CZstd/LICENSE)).
+
+## Support
+
+Quota Bar is free for personal and noncommercial use. If you find it helpful, consider giving the repo a **Star** or buying us a coffee (completely voluntary):
+
+<table>
+  <tr>
+    <td align="center" valign="middle" width="240">
+      <img src="docs/sponsor/wechat-pay.jpg" width="180" alt="WeChat Pay" /><br />
+      <sub><b>WeChat Pay</b></sub>
+    </td>
+    <td valign="middle">
+      <b>Bank Transfer (SEPA / IBAN)</b><br /><br />
+      <b>Recipient:</b> <code>Runhai He</code><br />
+      <b>IBAN:</b> <code>LT183250009006188912</code><br />
+      <b>BIC / SWIFT:</b> <code>REVOLT21</code>
+    </td>
+  </tr>
+</table>
