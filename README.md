@@ -104,3 +104,9 @@ swift test
 > 若启动后看不到图标，请在「控制中心 → 菜单栏」中把 QuotaBar 点亮。
 
 所有认证仅在本机内存中用于请求对应厂商接口，不写入 Quota Bar 自有存储。
+
+## 版权与许可
+
+Copyright © 2026 Hengri Zhang and Runhai He.
+
+本项目采用 [PolyForm Noncommercial License 1.0.0](LICENSE) 许可协议：允许个人免费使用、学习、修改与非商业分发，**禁止任何商业用途**。内置的第三方解压库 `Sources/CZstd` 遵循其原有许可协议（见 [Sources/CZstd/LICENSE](Sources/CZstd/LICENSE)）。

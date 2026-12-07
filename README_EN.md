@@ -75,3 +75,9 @@ Prerequisites: `xcode-select` must point to full Xcode (CommandLineTools lacks t
 > Tip: macOS may hide third-party menu bar app icons in Control Center by default. If you don't see the icon after launch, enable QuotaBar under **Control Center → Menu Bar**.
 
 All credentials are kept strictly in local memory to call the respective provider APIs and are never written to Quota Bar's own storage.
+
+## License
+
+Copyright © 2026 Hengri Zhang and Runhai He.
+
+This project is licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE). Personal, educational, and other noncommercial use, modification, and distribution are permitted; **commercial use is prohibited**. The bundled third-party zstd decoder (`Sources/CZstd`) remains under its own license ([Sources/CZstd/LICENSE](Sources/CZstd/LICENSE)).
