@@ -160,7 +160,7 @@ struct DashboardView: View {
             }
         }
         .scrollIndicators(.never, axes: .vertical)
-        .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
+        .scrollEdgeEffectHidden(true, for: [.top, .bottom])
         .defaultScrollAnchor(.top)
     }
 
@@ -513,21 +513,26 @@ private struct ProviderPageLayout: Layout {
     let viewportHeight: CGFloat
     let minimumActivityHeight: CGFloat
     private let spacing: CGFloat = 10
+    private let edgeInset: CGFloat = 1
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let width = proposal.replacingUnspecifiedDimensions().width
         let topHeight = subviews[0].sizeThatFits(.init(width: width, height: nil)).height
-        return CGSize(width: width, height: max(viewportHeight, topHeight + spacing + minimumActivityHeight))
+        return CGSize(width: width, height: max(viewportHeight, topHeight + spacing + minimumActivityHeight + edgeInset * 2))
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         let topProposal = ProposedViewSize(width: bounds.width, height: nil)
         let topHeight = subviews[0].sizeThatFits(topProposal).height
-        subviews[0].place(at: bounds.origin, anchor: .topLeading, proposal: topProposal)
-        subviews[1].place(
-            at: CGPoint(x: bounds.minX, y: bounds.minY + topHeight + spacing),
+        subviews[0].place(
+            at: CGPoint(x: bounds.minX, y: bounds.minY + edgeInset),
             anchor: .topLeading,
-            proposal: .init(width: bounds.width, height: bounds.height - topHeight - spacing)
+            proposal: topProposal
+        )
+        subviews[1].place(
+            at: CGPoint(x: bounds.minX, y: bounds.minY + edgeInset + topHeight + spacing),
+            anchor: .topLeading,
+            proposal: .init(width: bounds.width, height: max(0, bounds.height - edgeInset * 2 - topHeight - spacing))
         )
     }
 }
@@ -542,7 +547,7 @@ private struct ProviderCardHeight: PreferenceKey {
 
 private extension View {
     func dashboardCard(minimumHeight: CGFloat? = nil, measureProviderCard: Bool = false) -> some View {
-        let cardShape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        let cardShape = RoundedRectangle(cornerRadius: 14, style: .continuous)
         return padding(12)
             .frame(maxWidth: .infinity, alignment: .topLeading)
             .fixedSize(horizontal: false, vertical: measureProviderCard)
@@ -557,7 +562,7 @@ private extension View {
             .background(.background.secondary, in: cardShape)
             .overlay {
                 cardShape
-                    .strokeBorder(.separator.opacity(0.45), lineWidth: 0.75)
+                    .strokeBorder(.separator.opacity(0.5), lineWidth: 1)
                     .allowsHitTesting(false)
             }
     }
