@@ -49,10 +49,10 @@ basicConstraints = critical,CA:FALSE
 keyUsage = critical,digitalSignature
 extendedKeyUsage = codeSigning
 EOF
-    openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
+    /usr/bin/openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
         -keyout "$tmpdir/key.pem" -out "$tmpdir/cert.pem" \
         -config "$tmpdir/openssl.cnf" >/dev/null 2>&1
-    openssl pkcs12 -export -out "$tmpdir/qb.p12" -inkey "$tmpdir/key.pem" \
+    /usr/bin/openssl pkcs12 -export -out "$tmpdir/qb.p12" -inkey "$tmpdir/key.pem" \
         -in "$tmpdir/cert.pem" -passout pass:quotabar-dev
     security import "$tmpdir/qb.p12" -k ~/Library/Keychains/login.keychain-db \
         -P quotabar-dev -T /usr/bin/codesign -T /usr/bin/security

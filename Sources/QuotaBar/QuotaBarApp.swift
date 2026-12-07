@@ -109,7 +109,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func showQuitMenu(from button: NSStatusBarButton) {
         let menu = NSMenu()
-        let quit = NSMenuItem(title: "退出 Quota Bar", action: #selector(quitFromMenu), keyEquivalent: "")
+        let quit = NSMenuItem(
+            title: L10n.text("退出 Quota Bar", "Quit Quota Bar", lang: AppLanguage.current),
+            action: #selector(quitFromMenu),
+            keyEquivalent: ""
+        )
         quit.target = self
         menu.addItem(quit)
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.height + 4), in: button)

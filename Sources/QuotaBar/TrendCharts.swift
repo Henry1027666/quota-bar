@@ -148,7 +148,8 @@ extension String {
 /// 菜单栏面板的厂商切换器按此顺序展示。
 func sortedVisibleKinds(states: [ProviderKind: ProviderState]) -> [ProviderKind] {
     let visible = ProviderKind.allCases.filter {
-        if case .notDetected = states[$0] { return false }
+        guard let state = states[$0] else { return false }
+        if case .notDetected = state { return false }
         return true
     }
     return visible.sorted { lhs, rhs in
@@ -225,38 +226,47 @@ func displayBalances(
 }
 
 func balanceText(_ balance: MoneyBalance) -> String {
+    let locale = AppLanguage.current.locale
     if balance.currency.lowercased() == "credits" {
-        return "\(balance.amount.formatted(.number.precision(.fractionLength(0...2)))) credits"
+        return "\(balance.amount.formatted(.number.precision(.fractionLength(0...2)).locale(locale))) credits"
     }
-    return "\(balance.currency) \(balance.amount.formatted(.number.precision(.fractionLength(2))))"
+    return "\(balance.currency) \(balance.amount.formatted(.number.precision(.fractionLength(2)).locale(locale)))"
 }
 
 struct QuotaRow: View {
     let window: QuotaWindow
     let tint: Color
     var compact = false
+    @AppStorage(AppLanguage.storageKey) private var appLanguage: AppLanguage = .zh
 
     var body: some View {
         VStack(spacing: compact ? 4 : 6) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(window.title)
+                Text(L10n.windowTitle(window.title, lang: appLanguage))
                     .font(compact ? .caption.weight(.medium) : .callout.weight(.medium))
                     .lineLimit(1)
 
                 Spacer(minLength: 2)
                 if !compact, let resetAt = window.resetAt {
-                    Text("重置 \(resetAt, style: .relative)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .help("重置时间 \(resetAt.formatted())")
+                    Group {
+                        if appLanguage == .zh {
+                            Text("重置 \(resetAt, style: .relative)")
+                        } else {
+                            Text("Resets \(resetAt, style: .relative)")
+                        }
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .help(L10n.text("重置时间 \(resetAt.formatted())", "Resets at \(resetAt.formatted())", lang: appLanguage))
                 }
 
                 let percent = (1 - window.fraction).formatted(.percent.precision(.fractionLength(0)))
-                Text(compact ? percent : "剩余 \(percent)")
+                let remainText = L10n.text("剩余 \(percent)", "\(percent) left", lang: appLanguage)
+                Text(compact ? percent : remainText)
                     .font(compact ? .caption.weight(.semibold) : .callout.weight(.semibold))
                     .fixedSize()
                     .monospacedDigit()
-                    .accessibilityLabel("剩余 \(percent)")
+                    .accessibilityLabel(remainText)
             }
 
             CapsuleTrack(fraction: 1 - window.fraction, tint: progressTint)
@@ -343,7 +353,7 @@ struct TrendChartPager: View {
             Group {
                 if let dailySeries, isSingleProvider {
                     if dailySeries.isEmpty {
-                        chartPlaceholder("该时段无用量数据")
+                        chartPlaceholder(L10n.text("该时段无用量数据", "No usage in this period", lang: AppLanguage.current))
                     } else if displayedPeriod == .all {
                         MultiSeriesContributionGrid(series: dailySeries, cellSize: gridCellSize)
                             .transition(
@@ -359,7 +369,7 @@ struct TrendChartPager: View {
                     }
                 } else if let dailyTrends {
                     if dailyTrends.isEmpty {
-                        chartPlaceholder("该时段无用量数据")
+                        chartPlaceholder(L10n.text("该时段无用量数据", "No usage in this period", lang: AppLanguage.current))
                     } else if displayedPeriod == .all {
                         ContributionGrid(trends: dailyTrends, cellSize: gridCellSize)
                             .transition(
@@ -377,7 +387,7 @@ struct TrendChartPager: View {
                             )
                     }
                 } else {
-                    chartPlaceholder("加载中…")
+                    chartPlaceholder(L10n.text("加载中…", "Loading…", lang: AppLanguage.current))
                 }
             }
             .frame(height: chartHeight)
@@ -530,7 +540,8 @@ struct TrendChartPager: View {
         let totalPoints = perDay.keys.sorted()
             .map { DailyTokenUsage(day: $0, tokens: perDay[$0] ?? 0) }
         if !totalPoints.isEmpty {
-            series.append(ChartSeries(name: "总用量", points: totalPoints,
+            series.append(ChartSeries(name: L10n.text("总用量", "Total", lang: AppLanguage.current),
+                                      points: totalPoints,
                                       color: .accentColor, isPrimary: true))
         }
         for trend in dailyTrends ?? [] {
@@ -586,7 +597,7 @@ struct ContributionGrid: View {
         let cal = Calendar(identifier: .gregorian)
         return weeks.enumerated().compactMap { index, week in
             for case let day? in week where cal.component(.day, from: day) == 1 {
-                return (index, day.formatted(.dateTime.month(.wide)))
+                return (index, L10n.monthLabel(day))
             }
             return nil
         }
@@ -682,7 +693,7 @@ struct ContributionGrid: View {
 
     private func tooltip(for day: Date) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(day.formatted(.dateTime.month(.wide).day().weekday(.abbreviated)))
+            Text(L10n.dayTooltip(day))
                 .fontWeight(.semibold)
             ForEach(trends) { trend in
                 HStack(spacing: 4) {
@@ -772,7 +783,7 @@ struct MultiSeriesTrendChart: View {
                     AxisGridLine().foregroundStyle(.secondary.opacity(0.12))
                     AxisValueLabel {
                         if let tokens = value.as(Int.self) {
-                            Text(tokens.formatted(.number.notation(.compactName)))
+                            Text(L10n.compactTokens(tokens))
                         }
                     }
                 }
@@ -869,9 +880,9 @@ struct MultiSeriesTrendChart: View {
             Text(activityDateRange(startingAt: day, unit: xUnit))
                 .fontWeight(.semibold)
             HStack(spacing: 4) {
-                Text("总用量")
+                Text(L10n.text("总用量", "Total", lang: AppLanguage.current))
                 Spacer()
-                Text(total.formatted(.number.notation(.compactName)))
+                Text(L10n.compactTokens(total))
                     .monospacedDigit()
                     .fontWeight(.semibold)
             }
@@ -946,7 +957,7 @@ struct MultiSeriesHourlyChart: View {
                     AxisGridLine().foregroundStyle(.secondary.opacity(0.12))
                     AxisValueLabel {
                         if let tokens = value.as(Int.self) {
-                            Text(tokens.formatted(.number.notation(.compactName)))
+                            Text(L10n.compactTokens(tokens))
                         }
                     }
                 }
@@ -1053,9 +1064,9 @@ struct MultiSeriesHourlyChart: View {
             Text(hour.formatted(.dateTime.month(.wide).day().hour()))
                 .fontWeight(.semibold)
             HStack(spacing: 4) {
-                Text("总用量")
+                Text(L10n.text("总用量", "Total", lang: AppLanguage.current))
                 Spacer()
-                Text(total.formatted(.number.notation(.compactName)))
+                Text(L10n.compactTokens(total))
                     .monospacedDigit()
                     .fontWeight(.semibold)
             }
@@ -1121,7 +1132,7 @@ struct MultiSeriesContributionGrid: View {
         let cal = Calendar(identifier: .gregorian)
         return weeks.enumerated().compactMap { index, week in
             for case let day? in week where cal.component(.day, from: day) == 1 {
-                return (index, day.formatted(.dateTime.month(.wide)))
+                return (index, L10n.monthLabel(day))
             }
             return nil
         }
@@ -1215,7 +1226,7 @@ struct MultiSeriesContributionGrid: View {
 
     private func tooltip(for day: Date) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(day.formatted(.dateTime.month(.wide).day().weekday(.abbreviated)))
+            Text(L10n.dayTooltip(day))
                 .fontWeight(.semibold)
             ForEach(series) { item in
                 HStack(spacing: 4) {
