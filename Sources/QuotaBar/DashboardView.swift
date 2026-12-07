@@ -11,6 +11,22 @@ private struct ProviderTabFrames: PreferenceKey {
     }
 }
 
+private struct HeaderHeight: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
+private struct PageTopHeights: PreferenceKey {
+    static let defaultValue: [String: CGFloat] = [:]
+
+    static func reduce(value: inout [String: CGFloat], nextValue: () -> [String: CGFloat]) {
+        value.merge(nextValue()) { _, new in new }
+    }
+}
+
 struct DashboardView: View {
     static let panelSize = CGSize(width: 468, height: 624)
     static let settingsSize = CGSize(width: panelSize.width, height: 368)
@@ -27,6 +43,9 @@ struct DashboardView: View {
     @State private var dragPagePosition: CGFloat?
     @GestureState private var isDraggingProvider = false
     @State private var providerCardHeight: CGFloat = 0
+    @State private var headerHeight: CGFloat = 48
+    @State private var pageTopHeights: [String: CGFloat] = [:]
+    @State private var lastReportedHeight: CGFloat = DashboardView.panelSize.height
     @AppStorage(AppLanguage.storageKey) private var appLanguage: AppLanguage = .zh
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -68,6 +87,26 @@ struct DashboardView: View {
         return pageKinds[index]
     }
 
+    /// 当前选中页面的自适应总高度：至少保持 panelSize.height，内容超出时自动增高至完整展示，
+    /// 最高不超过当前屏幕可见高度（保留安全边距，超出时才退回 ScrollView 滚动）。
+    private var adaptivePanelHeight: CGFloat {
+        guard let topHeight = pageTopHeights[tabID(selectedKind)], topHeight > 0 else {
+            return Self.panelSize.height
+        }
+        let requiredContentHeight = topHeight + 10 + Self.activityHeight + 2
+        let chromeHeight = (headerHeight > 0 ? headerHeight : 48) + Self.panelInset * 2
+        let screenLimit = (NSScreen.main?.visibleFrame.height ?? 900) - 48
+        return min(max(Self.panelSize.height, ceil(requiredContentHeight + chromeHeight)), max(Self.panelSize.height, screenLimit))
+    }
+
+    private func syncPanelHeightIfNeeded() {
+        guard !showSettings else { return }
+        let target = adaptivePanelHeight
+        guard abs(target - lastReportedHeight) > 1 else { return }
+        lastReportedHeight = target
+        onResize(CGSize(width: Self.panelSize.width, height: target))
+    }
+
     var body: some View {
         ZStack {
             if showSettings {
@@ -75,7 +114,13 @@ struct DashboardView: View {
                     .transition(reduceMotion ? .identity : .move(edge: .trailing).combined(with: .opacity))
             } else {
                 VStack(spacing: 0) {
-                    header.padding(.bottom, 12)
+                    header
+                        .padding(.bottom, 12)
+                        .background {
+                            GeometryReader { geometry in
+                                Color.clear.preference(key: HeaderHeight.self, value: geometry.size.height)
+                            }
+                        }
                     providerPager
                 }
                 .transition(reduceMotion ? .identity : .move(edge: .leading).combined(with: .opacity))
@@ -93,13 +138,30 @@ struct DashboardView: View {
         .onChange(of: isDraggingProvider) { _, dragging in
             if !dragging, dragPagePosition != nil { select(selectedKind) }
         }
+        .onChange(of: selectedKind) { _, _ in
+            syncPanelHeightIfNeeded()
+        }
         .onPreferenceChange(ProviderCardHeight.self) { providerCardHeight = ceil($0) }
+        .onPreferenceChange(HeaderHeight.self) { value in
+            if value > 0 { headerHeight = ceil(value) }
+            syncPanelHeightIfNeeded()
+        }
+        .onPreferenceChange(PageTopHeights.self) { heights in
+            pageTopHeights = heights
+            syncPanelHeightIfNeeded()
+        }
     }
 
     private func setSettings(_ presented: Bool) {
         withAnimation(reduceMotion ? nil : AppMotion.page) {
             showSettings = presented
-            onResize(presented ? Self.settingsSize : Self.panelSize)
+            if presented {
+                onResize(Self.settingsSize)
+            } else {
+                let target = adaptivePanelHeight
+                lastReportedHeight = target
+                onResize(CGSize(width: Self.panelSize.width, height: target))
+            }
         }
     }
 
@@ -153,6 +215,14 @@ struct DashboardView: View {
                             providerContent(kind)
                         } else {
                             overview
+                        }
+                    }
+                    .background {
+                        GeometryReader { geometry in
+                            Color.clear.preference(
+                                key: PageTopHeights.self,
+                                value: [tabID(kind): geometry.size.height]
+                            )
                         }
                     }
                     activity(kinds: kind.map { [$0] } ?? visibleKinds)
