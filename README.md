@@ -117,15 +117,19 @@ Quota Bar 完全免费且面向个人非商业使用。如果这个小工具对�
 
 <table>
   <tr>
-    <td align="center" valign="middle" width="240">
+    <td align="center" valign="top" width="260">
       <img src="docs/sponsor/wechat-pay.jpg" width="180" alt="微信赞赏码" /><br />
-      <sub><b>微信支付（WeChat Pay）</b></sub>
+      <sub><b>Hengri Zhang · 微信支付（WeChat Pay）</b></sub>
     </td>
-    <td valign="middle">
-      <b>银行转账（SEPA / IBAN）</b><br /><br />
-      <b>收款人（Recipient）：</b> <code>Runhai He</code><br />
-      <b>IBAN：</b> <code>LT183250009006188912</code><br />
-      <b>BIC / SWIFT：</b> <code>REVOLT21</code>
+    <td align="center" valign="top" width="280">
+      <img src="docs/sponsor/revolut.jpg" width="180" alt="Revolut @runhai" /><br />
+      <sub><b>Runhai He · Revolut（<code>@runhai</code>）</b></sub><br /><br />
+      <sub>
+        <b>银行转账（SEPA / IBAN）</b><br />
+        Recipient: <code>Runhai He</code><br />
+        IBAN: <code>LT183250009006188912</code><br />
+        BIC: <code>REVOLT21</code>
+      </sub>
     </td>
   </tr>
 </table>
