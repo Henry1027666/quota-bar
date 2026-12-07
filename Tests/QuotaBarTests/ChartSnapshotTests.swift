@@ -311,15 +311,17 @@ private func renderVisibleWindow<V: View>(
         tokenUsage: 240_000, requestCount: 128, updatedAt: Date(), message: nil
     )
     snapshot.allDailyTokens = days.map { DailyTokenUsage(day: $0, tokens: 240_000) }
-    snapshot.dailyCosts = ["CNY", "USD"].flatMap { currency in
-        days.suffix(30).map { DailyCost(day: $0, amount: 4.5, currency: currency) }
+    snapshot.dailyTokens = Array(snapshot.allDailyTokens?.suffix(30) ?? [])
+    let wallet = displayBalances(kind: .deepSeek, snapshot: snapshot, includeRecentConsumption: true, separator: "\n")
+    for label in ["今日消费", "近30天消费", "累计消费"] {
+        let amounts = try #require(wallet.first { $0.label == label }?.text)
+        #expect(amounts.split(separator: "\n").count == 2)
     }
     let store = QuotaStore(providers: [], initialStates: [.deepSeek: .ready(snapshot)])
 
-    var requestedSize: CGSize?
     var layout: (requiredHeight: CGFloat, availableHeight: CGFloat, showsVerticalScroller: Bool)?
     _ = try #require(await renderVisibleWindow(
-        DashboardView(store: store, initialSelection: .deepSeek, onResize: { requestedSize = $0 }),
+        DashboardView(store: store, initialSelection: .deepSeek),
         size: DashboardView.panelSize,
         ready: { view in
             var parent = horizontalScrollView(in: view)?.superview
@@ -338,9 +340,41 @@ private func renderVisibleWindow<V: View>(
     #expect(measured.requiredHeight <= measured.availableHeight + 1,
             "DeepSeek needs \(measured.requiredHeight) pt in a \(measured.availableHeight) pt viewport")
     #expect(!measured.showsVerticalScroller)
+}
 
-    let size = try #require(requestedSize)
-    let removedHeight = DashboardView.panelSize.height - size.height
-    #expect(removedHeight > 0)
-    #expect(abs(removedHeight - (measured.availableHeight - measured.requiredHeight)) <= 2)
+
+@MainActor
+@Test func shortOverviewFillsViewportWithoutResizing() async throws {
+    let snapshot = ProviderSnapshot(
+        kind: .codex,
+        plan: "Pro",
+        account: nil,
+        windows: [],
+        balances: [],
+        tokenUsage: nil,
+        requestCount: nil,
+        updatedAt: Date(),
+        message: nil
+    )
+    let store = QuotaStore(providers: [], initialStates: [.codex: .ready(snapshot)])
+    var requestedSizes: [CGSize] = []
+    var measuredHeights: (document: CGFloat, viewport: CGFloat)?
+    func verticalScrollView(in view: NSView) -> NSScrollView? {
+        if let scroll = view as? NSScrollView { return scroll }
+        return view.subviews.lazy.compactMap { verticalScrollView(in: $0) }.first
+    }
+    _ = try #require(await renderVisibleWindow(
+        DashboardView(store: store, onResize: { requestedSizes.append($0) }),
+        size: DashboardView.panelSize,
+        ready: { view in
+            guard let scroll = verticalScrollView(in: view), let document = scroll.documentView else {
+                return false
+            }
+            measuredHeights = (document.bounds.height, scroll.contentView.bounds.height)
+            return true
+        }
+    ))
+    let heights = try #require(measuredHeights)
+    #expect(abs(heights.document - heights.viewport) <= 1)
+    #expect(requestedSizes.isEmpty)
 }

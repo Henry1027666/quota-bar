@@ -205,18 +205,22 @@ func tokenDeltas(kinds: [ProviderKind], states: [ProviderKind: ProviderState],
     return found ? (today, week, month, all) : nil
 }
 
-/// 卡片/详情页展示的余额行：DeepSeek 隐藏「近30天消费」；同名行（如 API 余额的 CNY/USD 两条）
-/// 合并为一行，金额用 " / " 连接，保持首次出现顺序。
-func displayBalances(kind: ProviderKind, snapshot: ProviderSnapshot) -> [(label: String, text: String)] {
+/// 同名余额合并展示，保持首次出现的顺序。
+func displayBalances(
+    kind: ProviderKind,
+    snapshot: ProviderSnapshot,
+    includeRecentConsumption: Bool = false,
+    separator: String = " / "
+) -> [(label: String, text: String)] {
     var order: [String] = []
     var grouped: [String: [MoneyBalance]] = [:]
     for balance in snapshot.balances {
-        if kind == .deepSeek, balance.label == "近30天消费" { continue }
+        if kind == .deepSeek, !includeRecentConsumption, balance.label == "近30天消费" { continue }
         if grouped[balance.label] == nil { order.append(balance.label) }
         grouped[balance.label, default: []].append(balance)
     }
     return order.map { label in
-        (label, grouped[label]!.map(balanceText).joined(separator: " / "))
+        (label, grouped[label]!.map(balanceText).joined(separator: separator))
     }
 }
 
@@ -283,7 +287,7 @@ private struct CapsuleTrack: View {
             }
         }
         .frame(height: 6)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: fraction)
+        .animation(reduceMotion ? nil : AppMotion.progress, value: fraction)
     }
 }
 
@@ -306,13 +310,16 @@ struct TrendChartPager: View {
     /// 单厂商作用域下的「总用量 + 各模型」曲线组（总览作用域恒为 nil，不参与渲染）。
     @State private var dailySeries: [ChartSeries]?
 
+    private var displayedPeriod: TrendPeriod { loadedPeriod ?? period }
+    private var displayedKinds: [ProviderKind] { loadedKinds.isEmpty ? kinds : loadedKinds }
+
     /// 是否单厂商作用域：此时曲线图展开到「总用量 + 各模型」。
-    private var isSingleProvider: Bool { kinds.count == 1 }
+    private var isSingleProvider: Bool { displayedKinds.count == 1 }
 
     var body: some View {
         VStack(spacing: 6) {
-            if period != .all, !legendEntries.isEmpty {
-                HStack(spacing: 12) {
+            HStack(spacing: 12) {
+                if displayedPeriod != .all {
                     ForEach(legendEntries.prefix(3)) { entry in
                         HStack(spacing: 4) {
                             RoundedRectangle(cornerRadius: 1.5)
@@ -326,35 +333,48 @@ struct TrendChartPager: View {
                     if legendEntries.count > 3 {
                         Text("+\(legendEntries.count - 3)")
                     }
-                    Spacer()
                 }
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+                Spacer()
             }
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+            .frame(height: 16)
 
             Group {
                 if let dailySeries, isSingleProvider {
                     if dailySeries.isEmpty {
                         chartPlaceholder("该时段无用量数据")
-                    } else if period == .all {
+                    } else if displayedPeriod == .all {
                         MultiSeriesContributionGrid(series: dailySeries, cellSize: gridCellSize)
-                            .transition(reduceMotion ? .identity : .opacity)
+                            .transition(
+                                reduceMotion ? .identity : .opacity
+                                    .combined(with: .scale(scale: 0.98, anchor: .bottom))
+                            )
                     } else {
-                        MultiSeriesTrendChart(series: dailySeries, tint: kinds[0].tint, xUnit: chartXUnit)
-                            .transition(reduceMotion ? .identity : .opacity)
+                        MultiSeriesTrendChart(series: dailySeries, tint: displayedKinds[0].tint, xUnit: chartXUnit)
+                            .transition(
+                                reduceMotion ? .identity : .opacity
+                                    .combined(with: .scale(scale: 0.98, anchor: .bottom))
+                            )
                     }
                 } else if let dailyTrends {
                     if dailyTrends.isEmpty {
                         chartPlaceholder("该时段无用量数据")
-                    } else if period == .all {
+                    } else if displayedPeriod == .all {
                         ContributionGrid(trends: dailyTrends, cellSize: gridCellSize)
-                            .transition(reduceMotion ? .identity : .opacity)
+                            .transition(
+                                reduceMotion ? .identity : .opacity
+                                    .combined(with: .scale(scale: 0.98, anchor: .bottom))
+                            )
                     } else {
                         // 与单厂商图同口径：各厂商按品牌色堆叠成柱，柱高为当日总量
                         MultiSeriesTrendChart(series: overviewStackedSeries,
                                               tint: dailyTrends.first?.kind.tint ?? .accentColor,
                                               xUnit: chartXUnit)
-                            .transition(reduceMotion ? .identity : .opacity)
+                            .transition(
+                                reduceMotion ? .identity : .opacity
+                                    .combined(with: .scale(scale: 0.98, anchor: .bottom))
+                            )
                     }
                 } else {
                     chartPlaceholder("加载中…")
@@ -362,15 +382,10 @@ struct TrendChartPager: View {
             }
             .frame(height: chartHeight)
             // 切口径时新旧图表交叉淡入淡出
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: period)
+            .animation(reduceMotion ? nil : AppMotion.chart, value: displayedPeriod)
+            .animation(reduceMotion ? nil : AppMotion.chart, value: displayedKinds)
         }
         .task(id: reloadID) {
-            if loadedPeriod != period || loadedKinds != kinds {
-                dailyTrends = nil
-                dailySeries = nil
-                loadedPeriod = period
-                loadedKinds = kinds
-            }
             await reload()
         }
     }
@@ -397,8 +412,9 @@ struct TrendChartPager: View {
     private func reload() async {
         let end = Date()
         let requestedPeriod = period
+        let requestedKinds = kinds
         let loadDays = dailyLoadDays(endingOn: end)
-        if isSingleProvider, let kind = kinds.first {
+        if requestedKinds.count == 1, let kind = requestedKinds.first {
             var totals: [DailyTokenUsage]
             var byModel: [ModelTokenSeries]
             if requestedPeriod == .all {
@@ -419,12 +435,18 @@ struct TrendChartPager: View {
             byModel = byModel.map {
                 ModelTokenSeries(model: $0.model, points: aggregateDailyTokens($0.points, period: requestedPeriod))
             }
-            dailySeries = buildSeries(kind: kind, totalPoints: totals.map { ($0.day, $0.tokens) },
-                                      modelSeries: byModel)
+            let series = buildSeries(kind: kind, totalPoints: totals.map { ($0.day, $0.tokens) },
+                                     modelSeries: byModel)
+            guard !Task.isCancelled else { return }
+            withAnimation(reduceMotion ? nil : AppMotion.chart) {
+                dailySeries = series
+                loadedPeriod = requestedPeriod
+                loadedKinds = requestedKinds
+            }
             return
         }
         var result: [ProviderTrend] = []
-        for kind in kinds {
+        for kind in requestedKinds {
             guard !Task.isCancelled else { return }
             let days: [DailyTokenUsage]?
             if requestedPeriod == .all {
@@ -439,7 +461,11 @@ struct TrendChartPager: View {
             }
         }
         guard !Task.isCancelled else { return }
-        dailyTrends = result
+        withAnimation(reduceMotion ? nil : AppMotion.chart) {
+            dailyTrends = result
+            loadedPeriod = requestedPeriod
+            loadedKinds = requestedKinds
+        }
     }
 
     /// 组装单厂商曲线组：第 0 条是总用量（粗线、品牌色），其后为各模型（细线、色阶）。
@@ -468,7 +494,7 @@ struct TrendChartPager: View {
     }
 
     private var chartXUnit: Calendar.Component {
-        switch period {
+        switch displayedPeriod {
         case .weekly: .weekOfYear
         case .monthly: .month
         default: .day
@@ -529,6 +555,7 @@ struct ContributionGrid: View {
     let trends: [ProviderTrend]
     @State private var hoverDay: Date?
     @State private var hoverColumn = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     static let defaultCellSize: CGFloat = 10
     static let defaultCellSpacing: CGFloat = 3
@@ -594,6 +621,7 @@ struct ContributionGrid: View {
                                         RoundedRectangle(cornerRadius: 2.5, style: .continuous)
                                             .fill(color(for: totals[day] ?? 0, max: maxTokens))
                                             .frame(width: cellSize, height: cellSize)
+                                            .scaleEffect(!reduceMotion && hoverDay == day ? 1.16 : 1)
                                             .onHover { hovering in
                                                 if hovering {
                                                     hoverDay = day
@@ -617,6 +645,10 @@ struct ContributionGrid: View {
                     if let hoverDay {
                         tooltip(for: hoverDay)
                             .offset(x: tooltipX, y: monthLabelHeight + 4)
+                            .transition(
+                                reduceMotion ? .identity : .opacity
+                                    .combined(with: .scale(scale: 0.96))
+                            )
                             .allowsHitTesting(false)
                     }
                 }
@@ -628,6 +660,7 @@ struct ContributionGrid: View {
             }
         }
         .frame(maxHeight: .infinity)
+        .animation(reduceMotion ? nil : AppMotion.hover, value: hoverDay)
     }
 
     /// 气泡跟随悬停格子的列：格子中心水平对齐，并在网格内钳制。
@@ -696,6 +729,7 @@ struct MultiSeriesTrendChart: View {
     private let tooltipWidth: CGFloat = 208
     @State private var hoverDay: Date?
     @State private var hoverX: CGFloat = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// 总量序列（气泡里显示；无模型时退回作为唯一的柱）。
     private var totalSeries: ChartSeries? { series.first { $0.isPrimary } }
@@ -767,11 +801,17 @@ struct MultiSeriesTrendChart: View {
                 if let hoverDay {
                     tooltip(for: hoverDay)
                         .offset(x: min(max(hoverX - tooltipWidth / 2, 0), max(geo.size.width - tooltipWidth, 0)), y: 0)
+                        .transition(
+                            reduceMotion ? .identity : .opacity
+                                .combined(with: .scale(scale: 0.96))
+                        )
                         .allowsHitTesting(false)
                 }
             }
         }
         .frame(maxHeight: .infinity)
+        .animation(reduceMotion ? nil : AppMotion.hover, value: hoverDay)
+        .animation(reduceMotion ? nil : AppMotion.hover, value: hoverX)
         .environment(\.calendar, activityCalendar)
     }
 
@@ -868,6 +908,7 @@ struct MultiSeriesHourlyChart: View {
     let tint: Color
     @State private var hoverHour: Date?
     @State private var hoverX: CGFloat = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// 总量序列（气泡里显示；无模型时退回作为唯一的柱）。
     private var totalSeries: ChartSeries? { series.first { $0.isPrimary } }
@@ -937,11 +978,17 @@ struct MultiSeriesHourlyChart: View {
                 if let hoverHour {
                     tooltip(for: hoverHour)
                         .offset(x: min(max(hoverX - 60, 0), max(geo.size.width - 122, 0)), y: 0)
+                        .transition(
+                            reduceMotion ? .identity : .opacity
+                                .combined(with: .scale(scale: 0.96))
+                        )
                         .allowsHitTesting(false)
                 }
             }
         }
         .frame(maxHeight: .infinity)
+        .animation(reduceMotion ? nil : AppMotion.hover, value: hoverHour)
+        .animation(reduceMotion ? nil : AppMotion.hover, value: hoverX)
     }
 
     /// 纵轴上界：按**单小时各模型合计**（柱高）取最大值并留 12% 留白（与逐日图口径一致）。
@@ -1044,6 +1091,7 @@ struct MultiSeriesContributionGrid: View {
     let series: [ChartSeries]
     @State private var hoverDay: Date?
     @State private var hoverColumn = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     static let defaultCellSize: CGFloat = 10
     static let defaultCellSpacing: CGFloat = 3
@@ -1107,6 +1155,7 @@ struct MultiSeriesContributionGrid: View {
                                         RoundedRectangle(cornerRadius: 2.5, style: .continuous)
                                             .fill(color(for: totals[day] ?? 0, max: maxTokens))
                                             .frame(width: cellSize, height: cellSize)
+                                            .scaleEffect(!reduceMotion && hoverDay == day ? 1.16 : 1)
                                             .onHover { hovering in
                                                 if hovering {
                                                     hoverDay = day
@@ -1130,6 +1179,10 @@ struct MultiSeriesContributionGrid: View {
                     if let hoverDay {
                         tooltip(for: hoverDay)
                             .offset(x: tooltipX, y: monthLabelHeight + 4)
+                            .transition(
+                                reduceMotion ? .identity : .opacity
+                                    .combined(with: .scale(scale: 0.96))
+                            )
                             .allowsHitTesting(false)
                     }
                 }
@@ -1141,6 +1194,7 @@ struct MultiSeriesContributionGrid: View {
             }
         }
         .frame(maxHeight: .infinity)
+        .animation(reduceMotion ? nil : AppMotion.hover, value: hoverDay)
     }
 
     private var tooltipX: CGFloat {

@@ -3,9 +3,18 @@ import Charts
 import ServiceManagement
 import SwiftUI
 
+private struct ProviderTabFrames: PreferenceKey {
+    static let defaultValue: [String: CGRect] = [:]
+
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue()) { _, new in new }
+    }
+}
+
 struct DashboardView: View {
-    static let panelSize = CGSize(width: 496, height: 624)
+    static let panelSize = CGSize(width: 468, height: 624)
     static let settingsSize = CGSize(width: panelSize.width, height: 332)
+    private static let activityHeight: CGFloat = 202
     private static let panelInset: CGFloat = 16
 
     @ObservedObject var store: QuotaStore
@@ -14,8 +23,10 @@ struct DashboardView: View {
     @State private var period: TrendPeriod = .all
     @State private var showSettings = false
     @State private var hoveredKind: ProviderKind?
-    @State private var headerHeight: CGFloat?
-    @State private var contentHeight: CGFloat?
+    @State private var tabFrames: [String: CGRect] = [:]
+    @State private var dragPagePosition: CGFloat?
+    @GestureState private var isDraggingProvider = false
+    @State private var providerCardHeight: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(
@@ -38,89 +49,200 @@ struct DashboardView: View {
         selection.flatMap { visibleKinds.contains($0) ? $0 : nil }
     }
 
-    private var dashboardSize: CGSize {
-        guard let headerHeight, let contentHeight else { return Self.panelSize }
-        let height = min(Self.panelSize.height, ceil(headerHeight + contentHeight + 2 * Self.panelInset))
-        return CGSize(width: Self.panelSize.width, height: height)
+    private var pageKinds: [ProviderKind?] { [nil] + visibleKinds }
+
+    private var selectedPageIndex: Int {
+        guard let selectedKind, let index = visibleKinds.firstIndex(of: selectedKind) else { return 0 }
+        return index + 1
+    }
+
+    private var pagePosition: CGFloat {
+        dragPagePosition ?? CGFloat(selectedPageIndex)
+    }
+
+    private var highlightedKind: ProviderKind? {
+        let index = min(max(Int(pagePosition.rounded()), 0), max(pageKinds.count - 1, 0))
+        return pageKinds[index]
     }
 
     var body: some View {
         ZStack {
             if showSettings {
                 SettingsView(store: store, onDone: { setSettings(false) })
-                    .transition(reduceMotion ? .identity : .opacity)
+                    .transition(reduceMotion ? .identity : .move(edge: .trailing).combined(with: .opacity))
             } else {
                 VStack(spacing: 0) {
-                    header
-                        .padding(.bottom, 12)
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
-                            headerHeight = $0
-                        }
-
-                    ScrollView {
-                        VStack(spacing: 0) {
-                            VStack(spacing: 10) {
-                                if let kind = selectedKind {
-                                    providerContent(kind)
-                                    activity(kinds: [kind])
-                                } else if visibleKinds.isEmpty {
-                                    ContentUnavailableView(
-                                        "未发现可用厂商",
-                                        systemImage: "chart.bar.xaxis",
-                                        description: Text("登录 Codex、Kimi Code 或 DeepSeek Harness。")
-                                    )
-                                } else {
-                                    overview
-                                    activity(kinds: visibleKinds)
-                                }
-                            }
-                            .id(selectedKind)
-                            .transition(reduceMotion ? .identity : .opacity)
-                        }
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
-                            contentHeight = $0
-                        }
-                    }
-                    .scrollIndicators(.never, axes: .vertical)
-                    .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
-                    .defaultScrollAnchor(.top)
+                    header.padding(.bottom, 12)
+                    providerPager
                 }
-                .transition(reduceMotion ? .identity : .opacity)
+                .transition(reduceMotion ? .identity : .move(edge: .leading).combined(with: .opacity))
             }
         }
         .padding(Self.panelInset)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: showSettings)
+        .animation(reduceMotion ? nil : AppMotion.page, value: showSettings)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task { await store.refresh() }
-        .onChange(of: dashboardSize) { _, size in
-            if !showSettings { onResize(size) }
-        }
         .onChange(of: visibleKinds) { _, kinds in
+            dragPagePosition = nil
             if let selection, !kinds.contains(selection) { self.selection = nil }
         }
+        .onChange(of: isDraggingProvider) { _, dragging in
+            if !dragging, dragPagePosition != nil { select(selectedKind) }
+        }
+        .onPreferenceChange(ProviderCardHeight.self) { providerCardHeight = ceil($0) }
     }
 
     private func setSettings(_ presented: Bool) {
-        showSettings = presented
-        onResize(presented ? Self.settingsSize : dashboardSize)
+        withAnimation(reduceMotion ? nil : AppMotion.page) {
+            showSettings = presented
+            onResize(presented ? Self.settingsSize : Self.panelSize)
+        }
     }
 
     private func select(_ kind: ProviderKind?) {
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) {
+        withAnimation(reduceMotion ? nil : AppMotion.selection) {
             selection = kind
+            dragPagePosition = nil
         }
+    }
+
+    private var providerPager: some View {
+        GeometryReader { geometry in
+            let size = geometry.size
+            let position = reduceMotion ? CGFloat(selectedPageIndex) : pagePosition
+            ZStack(alignment: .topLeading) {
+                ForEach(pageKinds, id: \.self) { kind in
+                    let index = pageKinds.firstIndex(of: kind) ?? 0
+                    let distance = CGFloat(index) - position
+                    let progress = 1 - min(abs(distance), 1)
+                    let visibility = progress * progress * (3 - 2 * progress)
+                    providerPage(kind, viewportHeight: size.height)
+                        .frame(width: size.width, height: size.height)
+                        .scaleEffect(reduceMotion ? 1 : 0.985 + 0.015 * visibility)
+                        .offset(x: reduceMotion ? 0 : min(max(distance, -1), 1) * size.width * 0.16)
+                        .opacity(visibility)
+                        .allowsHitTesting(kind == selectedKind && dragPagePosition == nil)
+                        .accessibilityHidden(kind != selectedKind)
+                }
+            }
+            .clipped()
+        }
+    }
+
+    private func providerPage(_ kind: ProviderKind?, viewportHeight: CGFloat) -> some View {
+        ScrollView {
+            if visibleKinds.isEmpty {
+                ContentUnavailableView(
+                    "未发现可用厂商",
+                    systemImage: "chart.bar.xaxis",
+                    description: Text("登录 Codex、Kimi Code 或 DeepSeek Harness。")
+                )
+                .frame(minHeight: viewportHeight)
+            } else {
+                ProviderPageLayout(viewportHeight: viewportHeight, minimumActivityHeight: Self.activityHeight) {
+                    VStack(spacing: 10) {
+                        if let kind {
+                            providerContent(kind)
+                        } else {
+                            overview
+                        }
+                    }
+                    activity(kinds: kind.map { [$0] } ?? visibleKinds)
+                }
+            }
+        }
+        .scrollIndicators(.never, axes: .vertical)
+        .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
+        .defaultScrollAnchor(.top)
+    }
+
+    private var selectionFrame: CGRect? {
+        interpolatedTabFrame(at: pagePosition)
+    }
+
+    private var providerDragGesture: some Gesture {
+        DragGesture(minimumDistance: 4, coordinateSpace: .named("provider-switcher"))
+            .updating($isDraggingProvider) { _, isDragging, _ in
+                isDragging = true
+            }
+            .onChanged { drag in
+                dragPagePosition = providerPosition(for: drag)
+            }
+            .onEnded { drag in
+                guard let position = providerPosition(for: drag) else { return }
+                select(pageKinds[Int(position.rounded())])
+            }
+    }
+
+    private func providerPosition(for drag: DragGesture.Value) -> CGFloat? {
+        guard let selectedFrame = tabFrames[tabID(selectedKind)] else { return nil }
+        let centerX = selectedFrame.contains(drag.startLocation)
+            ? selectedFrame.midX + drag.translation.width
+            : drag.location.x
+        return pagePosition(forCenterX: centerX)
+    }
+
+    private func tabID(_ kind: ProviderKind?) -> String {
+        kind?.rawValue ?? "overview"
+    }
+
+    private func interpolatedTabFrame(at position: CGFloat) -> CGRect? {
+        let frames = pageKinds.compactMap { tabFrames[tabID($0)] }
+        guard frames.count == pageKinds.count, !frames.isEmpty else { return nil }
+        let clamped = min(max(position, 0), CGFloat(frames.count - 1))
+        let lower = Int(clamped.rounded(.down))
+        let upper = Int(clamped.rounded(.up))
+        let fraction = clamped - CGFloat(lower)
+        let first = frames[lower]
+        let second = frames[upper]
+        return CGRect(
+            x: first.minX + (second.minX - first.minX) * fraction,
+            y: first.minY + (second.minY - first.minY) * fraction,
+            width: first.width + (second.width - first.width) * fraction,
+            height: first.height + (second.height - first.height) * fraction
+        )
+    }
+
+    private func pagePosition(forCenterX centerX: CGFloat) -> CGFloat {
+        let frames = pageKinds.compactMap { tabFrames[tabID($0)] }
+        guard frames.count == pageKinds.count, !frames.isEmpty else { return CGFloat(selectedPageIndex) }
+        if centerX <= frames[0].midX { return 0 }
+        for index in 0..<(frames.count - 1) where centerX <= frames[index + 1].midX {
+            let start = frames[index].midX
+            let end = frames[index + 1].midX
+            let fraction = end > start ? (centerX - start) / (end - start) : 0
+            return CGFloat(index) + fraction
+        }
+        return CGFloat(frames.count - 1)
     }
 
     private var header: some View {
         GlassEffectContainer(spacing: 0) {
             HStack(spacing: 8) {
-                HStack(spacing: 8) {
+                HStack(spacing: 2) {
                     tab("汇总", kind: nil)
                     ForEach(visibleKinds) { kind in
                         tab(kind.name, kind: kind)
                     }
                 }
-                .buttonBorderShape(.capsule)
+                .padding(3)
+                .background(alignment: .topLeading) {
+                    if let frame = selectionFrame {
+                        Capsule()
+                            .fill(.clear)
+                            .frame(width: frame.width, height: frame.height)
+                            .glassEffect(.regular.tint(.accentColor.opacity(0.18)), in: .capsule)
+                            .scaleEffect(!reduceMotion && isDraggingProvider ? 1.05 : 1)
+                            .animation(reduceMotion ? nil : AppMotion.press, value: isDraggingProvider)
+                            .offset(x: frame.minX, y: frame.minY)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .glassEffect(.regular, in: .capsule)
+                .coordinateSpace(name: "provider-switcher")
+                .onPreferenceChange(ProviderTabFrames.self) { tabFrames = $0 }
+                .contentShape(.capsule)
+                .simultaneousGesture(providerDragGesture)
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("厂商导航")
 
@@ -130,10 +252,9 @@ struct DashboardView: View {
         }
     }
 
-    @ViewBuilder
     private func tab(_ title: String, kind: ProviderKind?) -> some View {
-        let selected = selectedKind == kind
-        let button = Button {
+        let selected = highlightedKind == kind
+        return Button {
             select(kind)
         } label: {
             HStack(spacing: 5) {
@@ -143,15 +264,23 @@ struct DashboardView: View {
                 Text(title)
                     .lineLimit(1)
             }
-            .font(.callout.weight(selected ? .semibold : .medium))
+            .font(.callout.weight(.medium))
+            .foregroundStyle(selected ? .primary : .secondary)
+            .padding(.horizontal, 8)
+            .frame(minHeight: 30)
+            .fixedSize(horizontal: true, vertical: false)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(AppPressButtonStyle())
+        .background {
+            GeometryReader { geometry in
+                Color.clear.preference(
+                    key: ProviderTabFrames.self,
+                    value: [tabID(kind): geometry.frame(in: .named("provider-switcher"))]
+                )
+            }
         }
         .accessibilityAddTraits(selected ? .isSelected : [])
-
-        if selected {
-            button.buttonStyle(.glassProminent)
-        } else {
-            button.buttonStyle(.glass)
-        }
     }
 
     private var overview: some View {
@@ -166,6 +295,7 @@ struct DashboardView: View {
                     } label: {
                         HStack(spacing: 10) {
                             ProviderLogo(kind: kind)
+                                .scaleEffect(!reduceMotion && hoveredKind == kind ? 1.06 : 1)
                             Text(kind.name)
                                 .font(.callout.weight(.medium))
                             Spacer()
@@ -175,6 +305,7 @@ struct DashboardView: View {
                             Image(systemName: "chevron.right")
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(.secondary)
+                                .offset(x: reduceMotion || hoveredKind != kind ? 0 : 3)
                         }
                         .frame(minHeight: 32)
                         .padding(.horizontal, 8)
@@ -184,7 +315,7 @@ struct DashboardView: View {
                         )
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(AppPressButtonStyle())
                     .onHover { hovering in
                         hoveredKind = hovering ? kind : nil
                     }
@@ -192,7 +323,7 @@ struct DashboardView: View {
                 }
             }
             .dashboardCard()
-            .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: hoveredKind)
+            .animation(reduceMotion ? nil : AppMotion.hover, value: hoveredKind)
         }
     }
 
@@ -228,17 +359,19 @@ struct DashboardView: View {
             pairedCards(main: {
                 if !snapshot.windows.isEmpty {
                     QuotaCard(snapshot: snapshot,
-                              totals: tokenDeltas(kinds: [kind], states: store.states))
+                              totals: tokenDeltas(kinds: [kind], states: store.states),
+                              minimumHeight: providerCardHeight)
                 } else {
                     TokenSummaryCard(
                         kinds: [kind],
                         states: store.states,
-                        wallet: isDeepSeekAPI ? displayBalances(kind: kind, snapshot: snapshot)
-                            .filter { !$0.label.contains("消费") } : nil,
-                        stretch: true
+                        wallet: isDeepSeekAPI ? displayBalances(
+                            kind: kind, snapshot: snapshot, includeRecentConsumption: true, separator: "\n"
+                        ) : nil,
+                        providerCardHeight: providerCardHeight
                     )
                 }
-            }, side: { AccountCard(snapshot: snapshot) })
+            }, side: { AccountCard(snapshot: snapshot, minimumHeight: providerCardHeight) })
 
             if let message = snapshot.message {
                 Label(message, systemImage: "info.circle")
@@ -246,13 +379,21 @@ struct DashboardView: View {
                     .foregroundStyle(.secondary)
                     .dashboardCard()
             }
-            if isDeepSeekAPI {
-                APIConsumptionCard(snapshot: snapshot)
-            } else if !snapshot.windows.isEmpty,
-                      let daily = snapshot.dailyTokens, daily.contains(where: { $0.tokens > 0 }) {
+            let daily = snapshot.dailyTokens ?? []
+            let hasDailyUsage = daily.contains { $0.tokens > 0 }
+            if isDeepSeekAPI || (!snapshot.windows.isEmpty && hasDailyUsage) {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("近 30 天 Token 用量").font(.headline)
-                    TokenSparkline(daily: daily)
+                    Group {
+                        if hasDailyUsage {
+                            TokenSparkline(daily: daily)
+                        } else {
+                            Text("暂无 Token 记录")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .frame(height: 36)
                 }
                 .dashboardCard()
             }
@@ -277,34 +418,37 @@ struct DashboardView: View {
     ) -> some View {
         HStack(alignment: .top, spacing: 10) {
             main().frame(maxWidth: .infinity)
-            side().frame(width: 148)
+            side().frame(width: 140)
         }
         .fixedSize(horizontal: false, vertical: true)
     }
 
     private func activity(kinds: [ProviderKind]) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Token 活动").font(.headline)
-                Spacer()
-                Picker("统计口径", selection: $period) {
-                    ForEach(TrendPeriod.allCases) { item in
-                        Text(item.title).tag(item)
+        GeometryReader { geometry in
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("Token 活动").font(.headline)
+                    Spacer()
+                    Picker("统计口径", selection: $period) {
+                        ForEach(TrendPeriod.allCases) { item in
+                            Text(item.title).tag(item)
+                        }
                     }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .animation(reduceMotion ? nil : AppMotion.selection, value: period)
                 }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-            }
 
-            TrendChartPager(
-                kinds: kinds,
-                snapshot: { store.states[$0]?.snapshot },
-                chartHeight: 142,
-                period: $period,
-                reloadToken: store.lastRefreshedAt
-            )
+                TrendChartPager(
+                    kinds: kinds,
+                    snapshot: { store.states[$0]?.snapshot },
+                    chartHeight: 118 + max(0, geometry.size.height - Self.activityHeight),
+                    period: $period,
+                    reloadToken: store.lastRefreshedAt
+                )
+            }
+            .dashboardCard(minimumHeight: geometry.size.height)
         }
-        .dashboardCard()
     }
 
     private var panelActions: some View {
@@ -334,10 +478,50 @@ struct DashboardView: View {
     }
 }
 
+private struct ProviderPageLayout: Layout {
+    let viewportHeight: CGFloat
+    let minimumActivityHeight: CGFloat
+    private let spacing: CGFloat = 10
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.replacingUnspecifiedDimensions().width
+        let topHeight = subviews[0].sizeThatFits(.init(width: width, height: nil)).height
+        return CGSize(width: width, height: max(viewportHeight, topHeight + spacing + minimumActivityHeight))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let topProposal = ProposedViewSize(width: bounds.width, height: nil)
+        let topHeight = subviews[0].sizeThatFits(topProposal).height
+        subviews[0].place(at: bounds.origin, anchor: .topLeading, proposal: topProposal)
+        subviews[1].place(
+            at: CGPoint(x: bounds.minX, y: bounds.minY + topHeight + spacing),
+            anchor: .topLeading,
+            proposal: .init(width: bounds.width, height: bounds.height - topHeight - spacing)
+        )
+    }
+}
+
+private struct ProviderCardHeight: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
 private extension View {
-    func dashboardCard(stretch: Bool = false) -> some View {
+    func dashboardCard(minimumHeight: CGFloat? = nil, measureProviderCard: Bool = false) -> some View {
         padding(12)
-            .frame(maxWidth: .infinity, maxHeight: stretch ? .infinity : nil, alignment: .topLeading)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .fixedSize(horizontal: false, vertical: measureProviderCard)
+            .background {
+                if measureProviderCard {
+                    GeometryReader { geometry in
+                        Color.clear.preference(key: ProviderCardHeight.self, value: geometry.size.height)
+                    }
+                }
+            }
+            .frame(minHeight: minimumHeight, alignment: .topLeading)
             .background(.background.secondary, in: .rect(cornerRadius: 14))
             .overlay {
                 RoundedRectangle(cornerRadius: 14)
@@ -370,6 +554,7 @@ private struct ProviderLogo: View {
 private struct QuotaCard: View {
     let snapshot: ProviderSnapshot
     let totals: (today: Int, week: Int, month: Int, all: Int)?
+    let minimumHeight: CGFloat
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -389,12 +574,13 @@ private struct QuotaCard: View {
                 }
             }
         }
-        .dashboardCard(stretch: true)
+        .dashboardCard(minimumHeight: minimumHeight, measureProviderCard: true)
     }
 }
 
 private struct AccountCard: View {
     let snapshot: ProviderSnapshot
+    let minimumHeight: CGFloat
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -436,7 +622,7 @@ private struct AccountCard: View {
                 .font(.caption)
             }
         }
-        .dashboardCard(stretch: true)
+        .dashboardCard(minimumHeight: minimumHeight, measureProviderCard: true)
     }
 
     private var kimiWallet: String? {
@@ -466,56 +652,21 @@ private struct AccountCard: View {
     }
 }
 
-private struct APIConsumptionCard: View {
-    let snapshot: ProviderSnapshot
-
-    var body: some View {
-        let totals = ["今日消费", "近30天消费", "累计消费"].compactMap { label in
-            let amounts = snapshot.balances.filter { $0.label == label }
-            return amounts.isEmpty ? nil : (label: label, text: amounts.map(balanceText).joined(separator: " / "))
-        }
-        let series = Dictionary(grouping: snapshot.dailyCosts, by: \.currency)
-            .filter { $0.value.contains { $0.amount != 0 } }
-
-        VStack(alignment: .leading, spacing: 8) {
-            Text("平台消费").font(.headline)
-            if totals.isEmpty && series.isEmpty {
-                Text("暂无消费数据").font(.callout).foregroundStyle(.secondary)
-            }
-            if !totals.isEmpty {
-                balanceMetrics(totals)
-            }
-            if !series.isEmpty {
-                HStack(spacing: 10) {
-                    ForEach(series.sorted(by: { $0.key < $1.key }), id: \.key) { currency, points in
-                        Chart(points, id: \.day) { point in
-                            BarMark(
-                                x: .value("日期", point.day, unit: .day),
-                                y: .value("消费", point.amount)
-                            )
-                            .cornerRadius(2)
-                            .foregroundStyle(Color.accentColor.opacity(0.65))
-                        }
-                        .chartXAxis(.hidden)
-                        .chartYAxis(.hidden)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 32)
-                        .accessibilityLabel("近 30 天平台消费，\(currency)")
-                        .help("近 30 天平台消费 · \(currency)")
-                    }
-                }
-            }
-        }
-        .dashboardCard()
-    }
-}
-
 @MainActor
 private func balanceMetrics(_ values: [(label: String, text: String)]) -> some View {
     HStack(alignment: .top, spacing: 12) {
         ForEach(values, id: \.label) { value in
-            metric(value.label, value.text)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(value.label)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Text(value.text)
+                    .font(.callout.weight(.semibold))
+                    .monospacedDigit()
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
         }
     }
 }
@@ -524,7 +675,7 @@ private struct TokenSummaryCard: View {
     let kinds: [ProviderKind]
     let states: [ProviderKind: ProviderState]
     var wallet: [(label: String, text: String)]? = nil
-    var stretch = false
+    var providerCardHeight: CGFloat? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -533,7 +684,10 @@ private struct TokenSummaryCard: View {
                 if wallet.isEmpty {
                     Text("暂无余额数据").font(.caption).foregroundStyle(.secondary)
                 } else {
-                    balanceMetrics(wallet)
+                    let balances = wallet.filter { !$0.label.contains("消费") }
+                    let spending = wallet.filter { $0.label.contains("消费") }
+                    if !balances.isEmpty { balanceMetrics(balances) }
+                    if !spending.isEmpty { balanceMetrics(spending) }
                 }
                 Divider()
             }
@@ -550,7 +704,7 @@ private struct TokenSummaryCard: View {
                 Text("暂无 Token 记录").font(.callout).foregroundStyle(.secondary)
             }
         }
-        .dashboardCard(stretch: stretch)
+        .dashboardCard(minimumHeight: providerCardHeight, measureProviderCard: providerCardHeight != nil)
     }
 }
 
@@ -565,7 +719,6 @@ private struct TokenSparkline: View {
         }
         .chartXAxis(.hidden)
         .chartYAxis(.hidden)
-        .frame(height: 36)
         .accessibilityLabel("近 30 天 Token 用量")
     }
 }
@@ -603,7 +756,7 @@ private struct AnimatedMetricText: View {
             .lineLimit(2)
             .minimumScaleFactor(0.8)
             .contentTransition(reduceMotion ? .identity : .numericText())
-            .animation(reduceMotion ? nil : .smooth(duration: 0.24), value: value)
+            .animation(reduceMotion ? nil : AppMotion.value, value: value)
     }
 }
 
@@ -613,6 +766,7 @@ private struct SettingsView: View {
     @State private var launchAtLogin = false
     @State private var launchError: String?
     @AppStorage(QuotaStore.refreshIntervalKey) private var refreshMinutes = 5
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -642,6 +796,7 @@ private struct SettingsView: View {
                         Label(launchError, systemImage: "exclamationmark.circle")
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                            .transition(reduceMotion ? .identity : .move(edge: .top).combined(with: .opacity))
                     }
 
                     Picker(selection: $refreshMinutes) {
@@ -679,6 +834,7 @@ private struct SettingsView: View {
             .scrollContentBackground(.hidden)
             .contentMargins(.top, 0, for: .scrollContent)
         }
+        .animation(reduceMotion ? nil : AppMotion.content, value: launchError)
         .onAppear {
             updateLaunchStatus()
         }
