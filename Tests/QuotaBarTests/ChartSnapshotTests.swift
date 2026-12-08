@@ -378,3 +378,42 @@ private func renderVisibleWindow<V: View>(
     #expect(abs(heights.document - heights.viewport) <= 1)
     #expect(requestedSizes.isEmpty)
 }
+
+@MainActor
+@Test func notchDashboardExpandsForAllSixProviders() throws {
+    let states = Dictionary(uniqueKeysWithValues: ProviderKind.allCases.map { kind in
+        (kind, ProviderState.ready(ProviderSnapshot(
+            kind: kind, plan: "Pro", account: nil,
+            windows: [
+                QuotaWindow(title: "5 小时", used: 7, limit: 100, resetAt: nil),
+                QuotaWindow(title: "周限额", used: 15, limit: 100, resetAt: nil)
+            ],
+            balances: [], tokenUsage: nil, requestCount: nil, updatedAt: .now, message: nil
+        )))
+    })
+    let store = QuotaStore(providers: [], initialStates: states)
+    let width = DashboardView.notchWidth(providerCount: states.count)
+    var requestedSizes: [CGSize] = []
+    _ = try #require(renderToBitmap(
+        DashboardView(store: store, horizontal: true, notchInset: 32, onClose: {},
+                      onResize: { requestedSizes.append($0) }),
+        size: CGSize(width: width, height: DashboardView.notchMinimumHeight)
+    ))
+    let last = try #require(requestedSizes.last)
+    #expect(last.width == 910)
+    #expect(last.height > DashboardView.notchMinimumHeight)
+}
+
+@MainActor
+@Test func notchSettingsReportTheirSingleColumnHeight() throws {
+    let store = QuotaStore(providers: [], initialStates: [:])
+    var requestedSizes: [CGSize] = []
+    _ = try #require(renderToBitmap(
+        DashboardView(store: store, initialShowSettings: true, horizontal: true,
+                      notchInset: 32, onClose: {}, onResize: { requestedSizes.append($0) }),
+        size: CGSize(width: DashboardView.notchWidth(providerCount: 0), height: 652)
+    ))
+    let size = try #require(requestedSizes.last)
+    #expect(size.height > DashboardView.notchMinimumHeight)
+    #expect(size.height < 750)
+}

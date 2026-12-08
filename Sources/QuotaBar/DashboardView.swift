@@ -31,13 +31,23 @@ struct DashboardView: View {
     static let panelSize = CGSize(width: 468, height: 624)
     static let settingsSize = CGSize(width: panelSize.width, height: 368)
     private static let activityHeight: CGFloat = 202
+    nonisolated static let notchMinimumHeight: CGFloat = 362
+    private static let initialNotchSettingsHeight: CGFloat = 652
+
+    nonisolated static func notchWidth(providerCount: Int) -> CGFloat {
+        CGFloat(760 + min(max(providerCount - 1, 0), 5) * 30)
+    }
     private static let panelInset: CGFloat = 16
 
     @ObservedObject var store: QuotaStore
+    private let horizontal: Bool
+    private let notchInset: CGFloat
+    private let onClose: (() -> Void)?
     private let onResize: (CGSize) -> Void
     @State private var selection: ProviderKind?
     @State private var period: TrendPeriod = .all
     @State private var showSettings = false
+    @State private var measuredSettingsHeight: CGFloat?
     @State private var hoveredKind: ProviderKind?
     @State private var tabFrames: [String: CGRect] = [:]
     @State private var dragPagePosition: CGFloat?
@@ -45,7 +55,7 @@ struct DashboardView: View {
     @State private var providerCardHeight: CGFloat = 0
     @State private var headerHeight: CGFloat = 48
     @State private var pageTopHeights: [String: CGFloat] = [:]
-    @State private var lastReportedHeight: CGFloat = DashboardView.panelSize.height
+    @State private var lastReportedSize = DashboardView.panelSize
     @AppStorage(AppLanguage.storageKey) private var appLanguage: AppLanguage = .zh
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -54,9 +64,15 @@ struct DashboardView: View {
         initialSelection: ProviderKind? = nil,
         initialPeriod: TrendPeriod = .all,
         initialShowSettings: Bool = false,
+        horizontal: Bool = false,
+        notchInset: CGFloat = 0,
+        onClose: (() -> Void)? = nil,
         onResize: @escaping (CGSize) -> Void = { _ in }
     ) {
         self.store = store
+        self.horizontal = horizontal
+        self.notchInset = notchInset
+        self.onClose = onClose
         self.onResize = onResize
         _selection = State(initialValue: initialSelection)
         _period = State(initialValue: initialPeriod)
@@ -89,7 +105,13 @@ struct DashboardView: View {
 
     /// 当前选中页面的自适应总高度：至少保持 panelSize.height，内容超出时自动增高至完整展示，
     /// 最高不超过当前屏幕可见高度（保留安全边距，超出时才退回 ScrollView 滚动）。
+    private var notchSettingsHeight: CGFloat { measuredSettingsHeight ?? Self.initialNotchSettingsHeight }
+
     private var adaptivePanelHeight: CGFloat {
+        if horizontal {
+            let cards = pageTopHeights[tabID(selectedKind)] ?? 0
+            return max(Self.notchMinimumHeight, ceil(cards + max(30, notchInset) + 20))
+        }
         guard let topHeight = pageTopHeights[tabID(selectedKind)], topHeight > 0 else {
             return Self.panelSize.height
         }
@@ -100,40 +122,81 @@ struct DashboardView: View {
     }
 
     private func syncPanelHeightIfNeeded() {
-        guard !showSettings else { return }
-        let target = adaptivePanelHeight
-        guard abs(target - lastReportedHeight) > 1 else { return }
-        lastReportedHeight = target
-        onResize(CGSize(width: Self.panelSize.width, height: target))
+        guard !showSettings, horizontal || onClose == nil else { return }
+        reportSize(height: adaptivePanelHeight)
+    }
+
+    private func reportSize(height: CGFloat) {
+        let width = horizontal ? Self.notchWidth(providerCount: visibleKinds.count) : Self.panelSize.width
+        let size = CGSize(width: width, height: height)
+        guard abs(size.width - lastReportedSize.width) > 1 || abs(size.height - lastReportedSize.height) > 1 else { return }
+        lastReportedSize = size
+        onResize(size)
     }
 
     var body: some View {
-        ZStack {
-            if showSettings {
-                SettingsView(store: store, onDone: { setSettings(false) })
-                    .transition(reduceMotion ? .identity : .move(edge: .trailing).combined(with: .opacity))
-            } else {
-                VStack(spacing: 0) {
-                    header
-                        .padding(.bottom, 12)
-                        .background {
-                            GeometryReader { geometry in
-                                Color.clear.preference(key: HeaderHeight.self, value: geometry.size.height)
-                            }
-                        }
-                    providerPager
+        VStack(spacing: 0) {
+            if horizontal {
+                HStack {
+                    if showSettings {
+                        SettingsHeading(onBack: { setSettings(false) })
+                            .controlSize(.small)
+                    }
+                    Spacer(minLength: 0)
+                    panelActions.controlSize(.small)
                 }
-                .transition(reduceMotion ? .identity : .move(edge: .leading).combined(with: .opacity))
+                .frame(height: max(30, notchInset), alignment: .center)
+                .padding(.bottom, 8)
             }
+
+            ZStack {
+                if showSettings {
+                    SettingsView(store: store, onDone: { setSettings(false) },
+                                 onClose: horizontal ? nil : onClose, showsHeading: !horizontal,
+                                 onContentHeight: { contentHeight in
+                                     guard horizontal, showSettings else { return }
+                                     measuredSettingsHeight = max(360, ceil(contentHeight + max(30, notchInset) + 20))
+                                     reportSize(height: notchSettingsHeight)
+                                 })
+                        .transition(reduceMotion ? .identity : .move(edge: horizontal ? .bottom : .trailing).combined(with: .opacity))
+                } else if horizontal {
+                    HStack(alignment: .top, spacing: 10) {
+                        GlassEffectContainer(spacing: 0) { providerSwitcher }
+                        providerPager
+                    }
+                    .transition(reduceMotion ? .identity : .move(edge: .top).combined(with: .opacity))
+                } else {
+                    VStack(spacing: 0) {
+                        header
+                            .padding(.bottom, 12)
+                            .background {
+                                GeometryReader { geometry in
+                                    Color.clear.preference(key: HeaderHeight.self, value: geometry.size.height)
+                                }
+                            }
+                        providerPager
+                    }
+                    .transition(reduceMotion ? .identity : .move(edge: .leading).combined(with: .opacity))
+                }
+            }
+            .clipped()
         }
-        .padding(Self.panelInset)
+        .padding(.horizontal, Self.panelInset)
+        .padding(.top, horizontal ? 0 : Self.panelInset)
+        .padding(.bottom, horizontal ? 12 : Self.panelInset)
         .environment(\.locale, appLanguage.locale)
         .animation(reduceMotion ? nil : AppMotion.page, value: showSettings)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task { await store.refresh() }
+        .onAppear {
+            if horizontal { syncPanelHeightIfNeeded() }
+        }
         .onChange(of: visibleKinds) { _, kinds in
             dragPagePosition = nil
             if let selection, !kinds.contains(selection) { self.selection = nil }
+            if horizontal {
+                reportSize(height: showSettings ? notchSettingsHeight : adaptivePanelHeight)
+            }
         }
         .onChange(of: isDraggingProvider) { _, dragging in
             if !dragging, dragPagePosition != nil { select(selectedKind) }
@@ -155,12 +218,13 @@ struct DashboardView: View {
     private func setSettings(_ presented: Bool) {
         withAnimation(reduceMotion ? nil : AppMotion.page) {
             showSettings = presented
+            guard horizontal || onClose == nil else { return }
             if presented {
-                onResize(Self.settingsSize)
+                if horizontal { reportSize(height: notchSettingsHeight) } else { onResize(Self.settingsSize) }
             } else {
-                let target = adaptivePanelHeight
-                lastReportedHeight = target
-                onResize(CGSize(width: Self.panelSize.width, height: target))
+                // The menu popover uses a separate size for the settings view.
+                if !horizontal { lastReportedSize = Self.settingsSize }
+                reportSize(height: adaptivePanelHeight)
             }
         }
     }
@@ -182,10 +246,12 @@ struct DashboardView: View {
                     let distance = CGFloat(index) - position
                     let progress = 1 - min(abs(distance), 1)
                     let visibility = progress * progress * (3 - 2 * progress)
-                    providerPage(kind, viewportHeight: size.height)
+                    let offset = reduceMotion ? 0 : min(max(distance, -1), 1) * 0.16
+                    providerPage(kind, viewport: size)
                         .frame(width: size.width, height: size.height)
                         .scaleEffect(reduceMotion ? 1 : 0.985 + 0.015 * visibility)
-                        .offset(x: reduceMotion ? 0 : min(max(distance, -1), 1) * size.width * 0.16)
+                        .offset(x: horizontal ? 0 : offset * size.width,
+                                y: horizontal ? offset * size.height : 0)
                         .opacity(visibility)
                         .allowsHitTesting(kind == selectedKind && dragPagePosition == nil)
                         .accessibilityHidden(kind != selectedKind)
@@ -195,28 +261,54 @@ struct DashboardView: View {
         }
     }
 
-    private func providerPage(_ kind: ProviderKind?, viewportHeight: CGFloat) -> some View {
-        ScrollView {
-            if visibleKinds.isEmpty {
-                ContentUnavailableView(
-                    L10n.text("未发现可用厂商", "No Providers Detected", lang: appLanguage),
-                    systemImage: "chart.bar.xaxis",
-                    description: Text(L10n.text(
-                        "登录 Codex、Kimi Code 或 DeepSeek Harness。",
-                        "Sign in to Codex, Kimi Code, or DeepSeek Harness.",
-                        lang: appLanguage
-                    ))
-                )
-                .frame(minHeight: viewportHeight)
-            } else {
-                ProviderPageLayout(viewportHeight: viewportHeight, minimumActivityHeight: Self.activityHeight) {
-                    VStack(spacing: 10) {
-                        if let kind {
-                            providerContent(kind)
-                        } else {
-                            overview
+    @ViewBuilder
+    private func providerPage(_ kind: ProviderKind?, viewport: CGSize) -> some View {
+        if horizontal && viewport.width >= 450 && !visibleKinds.isEmpty {
+            HStack(alignment: .top, spacing: 12) {
+                pageCards(kind)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity)
+                    .background {
+                        GeometryReader { geometry in
+                            Color.clear.preference(key: PageTopHeights.self, value: [tabID(kind): geometry.size.height])
                         }
                     }
+                    .frame(maxHeight: .infinity, alignment: .top)
+                activity(kinds: kind.map { [$0] } ?? visibleKinds, compact: true)
+                    .frame(width: min(430, viewport.width * 0.42))
+            }
+        } else if horizontal {
+            noProviders.frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            verticalProviderPage(kind, viewportHeight: viewport.height)
+        }
+    }
+
+    private var noProviders: some View {
+        ContentUnavailableView(
+            L10n.text("未发现可用厂商", "No Providers Detected", lang: appLanguage),
+            systemImage: "chart.bar.xaxis",
+            description: Text(L10n.text(
+                "登录 Codex、Kimi Code 或 DeepSeek Harness。",
+                "Sign in to Codex, Kimi Code, or DeepSeek Harness.",
+                lang: appLanguage
+            ))
+        )
+    }
+
+    private func pageCards(_ kind: ProviderKind?) -> some View {
+        VStack(spacing: 10) {
+            if let kind { providerContent(kind) } else { overview }
+        }
+    }
+
+    private func verticalProviderPage(_ kind: ProviderKind?, viewportHeight: CGFloat) -> some View {
+        ScrollView {
+            if visibleKinds.isEmpty {
+                noProviders.frame(minHeight: viewportHeight)
+            } else {
+                ProviderPageLayout(viewportHeight: viewportHeight, minimumActivityHeight: Self.activityHeight) {
+                    pageCards(kind)
                     .background {
                         GeometryReader { geometry in
                             Color.clear.preference(
@@ -254,10 +346,10 @@ struct DashboardView: View {
 
     private func providerPosition(for drag: DragGesture.Value) -> CGFloat? {
         guard let selectedFrame = tabFrames[tabID(selectedKind)] else { return nil }
-        let centerX = selectedFrame.contains(drag.startLocation)
-            ? selectedFrame.midX + drag.translation.width
-            : drag.location.x
-        return pagePosition(forCenterX: centerX)
+        let center = selectedFrame.contains(drag.startLocation)
+            ? tabCenter(selectedFrame) + (horizontal ? drag.translation.height : drag.translation.width)
+            : (horizontal ? drag.location.y : drag.location.x)
+        return pagePosition(forCenter: center)
     }
 
     private func tabID(_ kind: ProviderKind?) -> String {
@@ -281,59 +373,68 @@ struct DashboardView: View {
         )
     }
 
-    private func pagePosition(forCenterX centerX: CGFloat) -> CGFloat {
-        let frames = pageKinds.compactMap { tabFrames[tabID($0)] }
-        guard frames.count == pageKinds.count, !frames.isEmpty else { return CGFloat(selectedPageIndex) }
-        if centerX <= frames[0].midX { return 0 }
-        for index in 0..<(frames.count - 1) where centerX <= frames[index + 1].midX {
-            let start = frames[index].midX
-            let end = frames[index + 1].midX
-            let fraction = end > start ? (centerX - start) / (end - start) : 0
+    private func tabCenter(_ frame: CGRect) -> CGFloat {
+        horizontal ? frame.midY : frame.midX
+    }
+
+    private func pagePosition(forCenter center: CGFloat) -> CGFloat {
+        let centers = pageKinds.compactMap { tabFrames[tabID($0)].map(tabCenter) }
+        guard centers.count == pageKinds.count, let first = centers.first else { return CGFloat(selectedPageIndex) }
+        if center <= first { return 0 }
+        for index in 0..<(centers.count - 1) where center <= centers[index + 1] {
+            let start = centers[index]
+            let end = centers[index + 1]
+            let fraction = end > start ? (center - start) / (end - start) : 0
             return CGFloat(index) + fraction
         }
-        return CGFloat(frames.count - 1)
+        return CGFloat(centers.count - 1)
     }
 
     private var header: some View {
         GlassEffectContainer(spacing: 0) {
             HStack(spacing: 8) {
-                HStack(spacing: 2) {
-                    tab(L10n.text("汇总", "Summary", lang: appLanguage), kind: nil)
-                    ForEach(visibleKinds) { kind in
-                        tab(kind.name, kind: kind)
-                    }
-                }
-                .padding(3)
-                .background(alignment: .topLeading) {
-                    if let frame = selectionFrame {
-                        Capsule()
-                            .fill(.clear)
-                            .frame(width: frame.width, height: frame.height)
-                            .glassEffect(.regular.tint(.accentColor.opacity(0.18)), in: .capsule)
-                            .scaleEffect(!reduceMotion && isDraggingProvider ? 1.05 : 1)
-                            .animation(reduceMotion ? nil : AppMotion.press, value: isDraggingProvider)
-                            .offset(x: frame.minX, y: frame.minY)
-                            .allowsHitTesting(false)
-                    }
-                }
-                .glassEffect(.regular, in: .capsule)
-                .coordinateSpace(name: "provider-switcher")
-                .onPreferenceChange(ProviderTabFrames.self) { tabFrames = $0 }
-                .contentShape(.capsule)
-                .simultaneousGesture(providerDragGesture)
-                .animation(reduceMotion ? nil : AppMotion.selection, value: highlightedKind)
-                .accessibilityElement(children: .contain)
-                .accessibilityLabel(L10n.text("厂商导航", "Providers", lang: appLanguage))
-
+                providerSwitcher
                 Spacer(minLength: 0)
                 panelActions
             }
         }
     }
 
+    private var providerSwitcher: some View {
+        let layout = horizontal ? AnyLayout(VStackLayout(spacing: 3)) : AnyLayout(HStackLayout(spacing: 2))
+        let outline = horizontal ? AnyShape(RoundedRectangle(cornerRadius: 15)) : AnyShape(Capsule())
+        return layout {
+            tab(L10n.text("汇总", "Summary", lang: appLanguage), kind: nil)
+            ForEach(visibleKinds) { kind in
+                tab(kind.name, kind: kind)
+            }
+        }
+        .padding(3)
+        .background(alignment: .topLeading) {
+            if let frame = selectionFrame {
+                Capsule()
+                    .fill(.clear)
+                    .frame(width: frame.width, height: frame.height)
+                    .glassEffect(.regular.tint(.accentColor.opacity(0.18)), in: .capsule)
+                    .scaleEffect(!reduceMotion && isDraggingProvider ? 1.05 : 1)
+                    .animation(reduceMotion ? nil : AppMotion.press, value: isDraggingProvider)
+                    .offset(x: frame.minX, y: frame.minY)
+                    .allowsHitTesting(false)
+            }
+        }
+        .glassEffect(.regular, in: outline)
+        .coordinateSpace(name: "provider-switcher")
+        .onPreferenceChange(ProviderTabFrames.self) { tabFrames = $0 }
+        .contentShape(outline)
+        .simultaneousGesture(providerDragGesture)
+        .animation(reduceMotion ? nil : AppMotion.selection, value: highlightedKind)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(L10n.text("厂商导航", "Providers", lang: appLanguage))
+    }
+
     private func tab(_ title: String, kind: ProviderKind?) -> some View {
         let selected = highlightedKind == kind
-        let showTitle = kind == nil || selected
+        let showTitle = !horizontal && (kind == nil || selected)
         return Button {
             select(kind)
         } label: {
@@ -341,6 +442,9 @@ struct DashboardView: View {
                 if let kind {
                     ProviderLogo(kind: kind)
                         .opacity(selected ? 1 : 0.72)
+                } else if horizontal {
+                    Image(systemName: "square.grid.2x2")
+                        .frame(width: 16, height: 16)
                 }
                 if showTitle {
                     Text(title)
@@ -348,11 +452,12 @@ struct DashboardView: View {
                         .transition(reduceMotion ? .identity : .opacity.combined(with: .scale(scale: 0.92, anchor: .leading)))
                 }
             }
-            .font(.callout.weight(.medium))
+            .font((horizontal ? Font.caption : .callout).weight(.medium))
             .foregroundStyle(selected ? .primary : .secondary)
-            .padding(.horizontal, showTitle ? 9 : 7)
-            .frame(minHeight: 30)
-            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, horizontal ? 0 : (showTitle ? 9 : 7))
+            .frame(width: horizontal ? 34 : nil)
+            .frame(minHeight: horizontal ? 27 : 30)
+            .fixedSize(horizontal: !horizontal, vertical: false)
             .contentShape(Capsule())
         }
         .buttonStyle(AppPressButtonStyle())
@@ -371,7 +476,7 @@ struct DashboardView: View {
 
     private var overview: some View {
         VStack(spacing: 10) {
-            TokenSummaryCard(kinds: visibleKinds, states: store.states)
+            if !horizontal { TokenSummaryCard(kinds: visibleKinds, states: store.states) }
 
             VStack(alignment: .leading, spacing: 6) {
                 Text(L10n.text("厂商用量", "Providers", lang: appLanguage)).font(.headline)
@@ -382,9 +487,11 @@ struct DashboardView: View {
                         HStack(spacing: 10) {
                             ProviderLogo(kind: kind)
                                 .scaleEffect(!reduceMotion && hoveredKind == kind ? 1.06 : 1)
-                            Text(kind.name)
-                                .font(.callout.weight(.medium))
-                            Spacer()
+                            if !horizontal {
+                                Text(kind.name)
+                                    .font(.callout.weight(.medium))
+                                Spacer()
+                            }
                             providerStatus(kind)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
@@ -402,6 +509,8 @@ struct DashboardView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(AppPressButtonStyle())
+                    .accessibilityLabel(kind.name)
+                    .help(kind.name)
                     .onHover { hovering in
                         hoveredKind = hovering ? kind : nil
                     }
@@ -410,6 +519,8 @@ struct DashboardView: View {
             }
             .dashboardCard()
             .animation(reduceMotion ? nil : AppMotion.hover, value: hoveredKind)
+
+            if horizontal { TokenSummaryCard(kinds: visibleKinds, states: store.states) }
         }
     }
 
@@ -425,7 +536,8 @@ struct DashboardView: View {
                         QuotaRow(window: window, tint: kind.tint, compact: true)
                     }
                 }
-                .frame(width: 214)
+                .frame(width: horizontal ? nil : 214)
+                .frame(maxWidth: horizontal ? .infinity : nil)
             } else if let balance = snapshot.balances.first(where: { $0.label == "API 余额" }) {
                 Text(balanceText(balance)).monospacedDigit()
             } else {
@@ -507,37 +619,46 @@ struct DashboardView: View {
     ) -> some View {
         HStack(alignment: .top, spacing: 10) {
             main().frame(maxWidth: .infinity)
-            side().frame(width: 140)
+            side().frame(width: horizontal ? 105 : 140)
         }
         .fixedSize(horizontal: false, vertical: true)
     }
 
-    private func activity(kinds: [ProviderKind]) -> some View {
+    private func activity(kinds: [ProviderKind], compact: Bool = false) -> some View {
         GeometryReader { geometry in
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     Text(L10n.text("Token 活动", "Token Activity", lang: appLanguage)).font(.headline)
                     Spacer()
-                    Picker(L10n.text("统计口径", "Period", lang: appLanguage), selection: $period) {
-                        ForEach(TrendPeriod.allCases) { item in
-                            Text(L10n.periodTitle(item, lang: appLanguage)).tag(item)
-                        }
+                    if compact {
+                        periodPicker.pickerStyle(.menu).fixedSize()
+                    } else {
+                        periodPicker.pickerStyle(.segmented)
                     }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .animation(reduceMotion ? nil : AppMotion.selection, value: period)
                 }
 
                 TrendChartPager(
                     kinds: kinds,
                     snapshot: { store.states[$0]?.snapshot },
-                    chartHeight: 118 + max(0, geometry.size.height - Self.activityHeight),
+                    chartHeight: compact ? max(44, geometry.size.height - 92)
+                        : 118 + max(0, geometry.size.height - Self.activityHeight),
                     period: $period,
-                    reloadToken: store.lastRefreshedAt
+                    reloadToken: store.lastRefreshedAt,
+                    fitAllHistory: compact
                 )
             }
             .dashboardCard(minimumHeight: geometry.size.height)
         }
+    }
+
+    private var periodPicker: some View {
+        Picker(L10n.text("统计口径", "Period", lang: appLanguage), selection: $period) {
+            ForEach(TrendPeriod.allCases) { item in
+                Text(L10n.periodTitle(item, lang: appLanguage)).tag(item)
+            }
+        }
+        .labelsHidden()
+        .animation(reduceMotion ? nil : AppMotion.selection, value: period)
     }
 
     private var panelActions: some View {
@@ -565,13 +686,14 @@ struct DashboardView: View {
             .disabled(store.isRefreshing)
 
             Button {
-                setSettings(true)
+                setSettings(horizontal ? !showSettings : true)
             } label: {
                 Label(L10n.text("设置", "Settings", lang: appLanguage), systemImage: "gearshape")
                     .labelStyle(.iconOnly)
             }
             .help(L10n.text("设置", "Settings", lang: appLanguage))
             .keyboardShortcut(",", modifiers: .command)
+            if let onClose { ClosePanelButton(action: onClose) }
         }
         .buttonStyle(.glass)
         .buttonBorderShape(.circle)
@@ -980,9 +1102,34 @@ private struct AnimatedMetricText: View {
     }
 }
 
+private struct SettingsHeading: View {
+    let onBack: () -> Void
+    @AppStorage(AppLanguage.storageKey) private var language = AppLanguage.zh
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Button(action: onBack) {
+                Label(L10n.text("返回", "Back", lang: language), systemImage: "chevron.left")
+                    .labelStyle(.iconOnly)
+            }
+            .buttonStyle(.glass)
+            .buttonBorderShape(.circle)
+            .help(L10n.text("返回", "Back", lang: language))
+
+            Text(L10n.text("设置", "Settings", lang: language))
+                .font(.title3.weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
+        }
+        .fixedSize()
+    }
+}
+
 private struct SettingsView: View {
     @ObservedObject var store: QuotaStore
     let onDone: () -> Void
+    let onClose: (() -> Void)?
+    let showsHeading: Bool
+    let onContentHeight: (CGFloat) -> Void
     @State private var launchAtLogin = false
     @State private var launchError: String?
     @AppStorage(QuotaStore.refreshIntervalKey) private var refreshMinutes = 5
@@ -991,82 +1138,96 @@ private struct SettingsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                Button(action: onDone) {
-                    Label(L10n.text("返回", "Back", lang: appLanguage), systemImage: "chevron.left")
-                        .labelStyle(.iconOnly)
-                }
-                .buttonStyle(.glass)
-                .buttonBorderShape(.circle)
-                .help(L10n.text("返回", "Back", lang: appLanguage))
-                .keyboardShortcut(.cancelAction)
-
-                Text(L10n.text("设置", "Settings", lang: appLanguage))
-                    .font(.title3.weight(.semibold))
-                    .accessibilityAddTraits(.isHeader)
-            }
-
-            Form {
-                Section(L10n.text("通用", "General", lang: appLanguage)) {
-                    Toggle(isOn: Binding(get: { launchAtLogin }, set: updateLaunchAtLogin)) {
-                        Label(L10n.text("开机启动", "Launch at Login", lang: appLanguage), systemImage: "power")
-                    }
-                    .toggleStyle(.switch)
-
-                    if let launchError {
-                        Label(launchError, systemImage: "exclamationmark.circle")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .transition(reduceMotion ? .identity : .move(edge: .top).combined(with: .opacity))
-                    }
-
-                    Picker(selection: $refreshMinutes) {
-                        Text(L10n.text("1 分钟", "1 min", lang: appLanguage)).tag(1)
-                        Text(L10n.text("5 分钟", "5 min", lang: appLanguage)).tag(5)
-                        Text(L10n.text("10 分钟", "10 min", lang: appLanguage)).tag(10)
-                    } label: {
-                        Label(L10n.text("刷新频率", "Refresh Interval", lang: appLanguage), systemImage: "arrow.clockwise")
-                    }
-                    .pickerStyle(.menu)
-                    .onChange(of: refreshMinutes) { _, newValue in
-                        store.updateRefreshInterval(minutes: newValue)
-                    }
-
-                    Picker(selection: $appLanguage) {
-                        ForEach(AppLanguage.allCases) { lang in
-                            Text(lang.displayName).tag(lang)
-                        }
-                    } label: {
-                        Label(L10n.text("语言", "Language", lang: appLanguage), systemImage: "globe")
-                    }
-                    .pickerStyle(.menu)
-                }
-
-                Section {
-                    LabeledContent {
-                        Label {
-                            Text(deepSeekStatus.text)
-                                .foregroundStyle(.secondary)
-                        } icon: {
-                            Circle()
-                                .fill(deepSeekStatus.color)
-                                .frame(width: 6, height: 6)
-                                .accessibilityHidden(true)
-                        }
-                    } label: {
-                        Label(L10n.text("DeepSeek 登录", "DeepSeek Sign-In", lang: appLanguage), systemImage: "key")
-                    }
-                } header: {
-                    Text(L10n.text("账户", "Account", lang: appLanguage))
+            if showsHeading {
+                HStack(spacing: 10) {
+                    SettingsHeading(onBack: onDone)
+                    Spacer()
+                    if let onClose { ClosePanelButton(action: onClose) }
                 }
             }
+
+            settingsForm {
+                PanelLocationSettings()
+                generalSettings
+            }
+            .scrollDisabled(!showsHeading)
+            .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, height in
+                if !showsHeading, height > 1 { onContentHeight(height) }
+            }
+        }
+        .onExitCommand {
+            if let onClose { onClose() } else { onDone() }
+        }
+        .animation(reduceMotion ? nil : AppMotion.content, value: launchError)
+        .onAppear { updateLaunchStatus() }
+    }
+
+    private func settingsForm<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        Form(content: content)
             .formStyle(.grouped)
             .scrollContentBackground(.hidden)
             .contentMargins(.top, 0, for: .scrollContent)
+    }
+
+    @ViewBuilder
+    private var generalSettings: some View {
+        Section(L10n.text("通用", "General", lang: appLanguage)) {
+            Toggle(isOn: Binding(get: { launchAtLogin }, set: updateLaunchAtLogin)) {
+                Label(L10n.text("开机启动", "Launch at Login", lang: appLanguage), systemImage: "power")
+            }
+            .toggleStyle(.switch)
+
+            if let launchError {
+                Label(launchError, systemImage: "exclamationmark.circle")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .transition(reduceMotion ? .identity : .move(edge: .top).combined(with: .opacity))
+            }
+
+            Picker(selection: $refreshMinutes) {
+                Text(L10n.text("1 分钟", "1 min", lang: appLanguage)).tag(1)
+                Text(L10n.text("5 分钟", "5 min", lang: appLanguage)).tag(5)
+                Text(L10n.text("10 分钟", "10 min", lang: appLanguage)).tag(10)
+            } label: {
+                Label(L10n.text("刷新频率", "Refresh Interval", lang: appLanguage), systemImage: "arrow.clockwise")
+            }
+            .pickerStyle(.menu)
+            .onChange(of: refreshMinutes) { _, newValue in
+                store.updateRefreshInterval(minutes: newValue)
+            }
+
+            Picker(selection: $appLanguage) {
+                ForEach(AppLanguage.allCases) { lang in
+                    Text(lang.displayName).tag(lang)
+                }
+            } label: {
+                Label(L10n.text("语言", "Language", lang: appLanguage), systemImage: "globe")
+            }
+            .pickerStyle(.menu)
         }
-        .animation(reduceMotion ? nil : AppMotion.content, value: launchError)
-        .onAppear {
-            updateLaunchStatus()
+
+        Section {
+            LabeledContent {
+                Label {
+                    Text(deepSeekStatus.text)
+                        .foregroundStyle(.secondary)
+                } icon: {
+                    Circle()
+                        .fill(deepSeekStatus.color)
+                        .frame(width: 6, height: 6)
+                        .accessibilityHidden(true)
+                }
+            } label: {
+                Label(L10n.text("DeepSeek 登录", "DeepSeek Sign-In", lang: appLanguage), systemImage: "key")
+            }
+        } header: {
+            Text(L10n.text("账户", "Account", lang: appLanguage))
+        }
+
+        Section {
+            Button(L10n.text("退出 Quota Bar", "Quit Quota Bar", lang: appLanguage)) {
+                NotificationCenter.default.post(name: Notification.Name("QuotaBarUserQuit"), object: nil)
+            }
         }
     }
 
@@ -1108,5 +1269,20 @@ private struct SettingsView: View {
         case .loading, .none:
             return (L10n.text("检测中…", "Checking…", lang: appLanguage), Color.secondary)
         }
+    }
+}
+
+private struct ClosePanelButton: View {
+    let action: () -> Void
+    @AppStorage(AppLanguage.storageKey) private var language = AppLanguage.zh
+
+    var body: some View {
+        Button(action: action) {
+            Label(L10n.text("关闭面板", "Close Panel", lang: language), systemImage: "xmark")
+                .labelStyle(.iconOnly)
+        }
+        .buttonStyle(.glass)
+        .buttonBorderShape(.circle)
+        .help(L10n.text("关闭面板", "Close Panel", lang: language))
     }
 }

@@ -6,6 +6,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
     private var popover: NSPopover?
     private let store = QuotaStore()
+    private lazy var floatingPanel = FloatingQuotaPanel(store: store)
+    private lazy var panelHotKey = QuotaPanelHotKey { [weak self] in
+        guard let self else { return }
+        if !self.floatingPanel.toggle(), let button = self.statusItem?.button {
+            self.togglePopover(from: button)
+        }
+    }
+    private var previousPreferences: PanelPreferences?
+    private var shortcutAvailable = true
     private var activity: NSObjectProtocol?
     private var userRequestedQuit = false
 
@@ -22,9 +31,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // 菜单栏图标：左键打开完整面板，右键弹出「退出」菜单。
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        // macOS 会把 status item 的可见性按宿主持久化；一旦被系统/用户隐藏过，isVisible 会
-        // 持续为 false 导致图标不出现。本应用全部 UI 就是这个图标，启动时强制置为可见。
-        item.isVisible = true
         if let button = item.button {
             button.image = NSImage(systemSymbolName: "chart.bar.xaxis", accessibilityDescription: "Quota Bar")
             button.target = self
@@ -37,18 +43,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // 所有额度、Token 活动与设置入口都汇聚在这一个菜单栏面板。
         let popover = NSPopover()
         popover.behavior = .transient
-        let dashboard = DashboardView(store: store) { [weak popover] size in
+        let dashboard = DashboardView(store: store, onResize: { [weak popover] size in
             Task { @MainActor in
                 guard let popover, popover.contentSize != size else { return }
                 popover.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
                 popover.contentSize = size
             }
-        }
+        })
         let hosting = NSHostingController(rootView: dashboard)
         hosting.sizingOptions = []
         popover.contentViewController = hosting
         popover.contentSize = DashboardView.panelSize
         self.popover = popover
+
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(panelPreferencesChanged), name: PanelPreferences.didChange, object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(screenConfigurationChanged),
+            name: NSApplication.didChangeScreenParametersNotification, object: nil
+        )
+        updatePanelLocations()
+        Task { await store.refresh() }
 
         // 用户通过右键菜单“退出”时，先标记为显式退出，再发起 terminate。
         NotificationCenter.default.addObserver(
@@ -59,6 +75,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 NSApplication.shared.terminate(nil)
             }
         }
+    }
+
+    @objc private func panelPreferencesChanged() {
+        Task { @MainActor in updatePanelLocations() }
+    }
+
+    @objc private func screenConfigurationChanged() {
+        updatePanelLocations()
+    }
+
+    private func updatePanelLocations() {
+        let preferences = PanelPreferences()
+        if previousPreferences?.shortcut != preferences.shortcut {
+            shortcutAvailable = panelHotKey.register(preferences.shortcut)
+        }
+        previousPreferences = preferences
+        floatingPanel.configure(preferences)
+        if floatingPanel.hasLocation { popover?.performClose(nil) }
+        let showMenuBar = !floatingPanel.hasLocation
+        if statusItem?.isVisible != showMenuBar { statusItem?.isVisible = showMenuBar }
+        NotificationCenter.default.post(name: PanelPreferences.shortcutAvailabilityChanged, object: shortcutAvailable)
     }
 
     /// 内存看门狗：每 60s 检查物理内存占用，超阈值把主线程调用栈写入日志，

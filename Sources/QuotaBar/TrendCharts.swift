@@ -312,6 +312,7 @@ struct TrendChartPager: View {
     @Binding var period: TrendPeriod
     /// 刷新令牌（store.lastRefreshedAt）：快照更新后重新加载趋势。
     var reloadToken: Date? = nil
+    var fitAllHistory = false
 
     /// nil = 加载中。趋势数据在后台线程解析（日志文件量大），加载期间显示占位。
     @State private var dailyTrends: [ProviderTrend]?
@@ -329,7 +330,7 @@ struct TrendChartPager: View {
     var body: some View {
         VStack(spacing: 6) {
             HStack(spacing: 12) {
-                if displayedPeriod != .all {
+                if displayedPeriod != .all || fitAllHistory {
                     ForEach(legendEntries.prefix(3)) { entry in
                         HStack(spacing: 4) {
                             RoundedRectangle(cornerRadius: 1.5)
@@ -354,14 +355,17 @@ struct TrendChartPager: View {
                 if let dailySeries, isSingleProvider {
                     if dailySeries.isEmpty {
                         chartPlaceholder(L10n.text("该时段无用量数据", "No usage in this period", lang: AppLanguage.current))
-                    } else if displayedPeriod == .all {
+                    } else if displayedPeriod == .all && !fitAllHistory {
                         MultiSeriesContributionGrid(series: dailySeries, cellSize: gridCellSize)
                             .transition(
                                 reduceMotion ? .identity : .opacity
                                     .combined(with: .scale(scale: 0.98, anchor: .bottom))
                             )
                     } else {
-                        MultiSeriesTrendChart(series: dailySeries, tint: displayedKinds[0].tint, xUnit: chartXUnit)
+                        MultiSeriesTrendChart(
+                            series: fitAllHistory && displayedPeriod == .all ? dailySeries.filter(\.isPrimary) : dailySeries,
+                            tint: displayedKinds[0].tint, xUnit: chartXUnit
+                        )
                             .transition(
                                 reduceMotion ? .identity : .opacity
                                     .combined(with: .scale(scale: 0.98, anchor: .bottom))
@@ -370,7 +374,7 @@ struct TrendChartPager: View {
                 } else if let dailyTrends {
                     if dailyTrends.isEmpty {
                         chartPlaceholder(L10n.text("该时段无用量数据", "No usage in this period", lang: AppLanguage.current))
-                    } else if displayedPeriod == .all {
+                    } else if displayedPeriod == .all && !fitAllHistory {
                         ContributionGrid(trends: dailyTrends, cellSize: gridCellSize)
                             .transition(
                                 reduceMotion ? .identity : .opacity
@@ -423,13 +427,14 @@ struct TrendChartPager: View {
         let end = Date()
         let requestedPeriod = period
         let requestedKinds = kinds
+        let binning: TrendPeriod = fitAllHistory && requestedPeriod == .all ? .monthly : requestedPeriod
         let loadDays = dailyLoadDays(endingOn: end)
         if requestedKinds.count == 1, let kind = requestedKinds.first {
             var totals: [DailyTokenUsage]
             var byModel: [ModelTokenSeries]
             if requestedPeriod == .all {
                 totals = await UsageTrendData.allDaily(kind: kind, snapshot: snapshot(kind)) ?? []
-                byModel = await UsageTrendData.dailyByModel(
+                byModel = fitAllHistory ? [] : await UsageTrendData.dailyByModel(
                     kind: kind, days: 365, endingOn: end, snapshot: snapshot(kind)
                 ) ?? []
             } else {
@@ -441,9 +446,9 @@ struct TrendChartPager: View {
                 ) ?? []
             }
             guard !Task.isCancelled else { return }
-            totals = aggregateDailyTokens(totals, period: requestedPeriod)
+            totals = aggregateDailyTokens(totals, period: binning)
             byModel = byModel.map {
-                ModelTokenSeries(model: $0.model, points: aggregateDailyTokens($0.points, period: requestedPeriod))
+                ModelTokenSeries(model: $0.model, points: aggregateDailyTokens($0.points, period: binning))
             }
             let series = buildSeries(kind: kind, totalPoints: totals.map { ($0.day, $0.tokens) },
                                      modelSeries: byModel)
@@ -467,7 +472,7 @@ struct TrendChartPager: View {
                 )
             }
             if let days {
-                result.append(ProviderTrend(kind: kind, days: aggregateDailyTokens(days, period: requestedPeriod)))
+                result.append(ProviderTrend(kind: kind, days: aggregateDailyTokens(days, period: binning)))
             }
         }
         guard !Task.isCancelled else { return }
@@ -504,7 +509,8 @@ struct TrendChartPager: View {
     }
 
     private var chartXUnit: Calendar.Component {
-        switch displayedPeriod {
+        if fitAllHistory && displayedPeriod == .all { return .month }
+        return switch displayedPeriod {
         case .weekly: .weekOfYear
         case .monthly: .month
         default: .day
