@@ -105,3 +105,72 @@ import Testing
     #expect(map["claude-sonnet-4-5"] == 660)
     #expect(byModel.map(\.model) == ["claude-opus-5-5", "claude-sonnet-4-5"])
 }
+
+@Test func claudeUpdatesCredentialsJSONPreservingMetadata() throws {
+    let original = """
+    {
+      "claudeAiOauth": {
+        "accessToken": "old-access",
+        "refreshToken": "old-refresh",
+        "expiresAt": 1000,
+        "scopes": ["user:inference", "user:profile"],
+        "subscriptionType": "team",
+        "rateLimitTier": "default_raven"
+      }
+    }
+    """
+    let newExp = Date(timeIntervalSince1970: 1_800_000_000)
+    let updated = try #require(ClaudeProvider.updatingCredentialsJSON(
+        Data(original.utf8),
+        accessToken: "new-access",
+        refreshToken: "new-refresh",
+        expiresAt: newExp
+    ))
+    let parsed = try #require(ClaudeProvider.parseCredentialsData(updated))
+    #expect(parsed.accessToken == "new-access")
+    #expect(parsed.refreshToken == "new-refresh")
+    #expect(parsed.subscriptionType == "team")
+    #expect(parsed.rateLimitTier == "default_raven")
+    let rawDict = try #require(JSONSerialization.jsonObject(with: updated) as? [String: Any])
+    let oauth = try #require(rawDict["claudeAiOauth"] as? [String: Any])
+    #expect((oauth["scopes"] as? [String]) == ["user:inference", "user:profile"])
+}
+
+@Test func claudeRuntimeStateCachesQuotaAndBacksOffOnRateLimit() throws {
+    let tmp = FileManager.default.temporaryDirectory
+        .appendingPathComponent("claude-cache-\(UUID().uuidString).json")
+    defer { try? FileManager.default.removeItem(at: tmp) }
+
+    let state = ClaudeProvider.RuntimeState(cacheURL: tmp)
+    let now = Date()
+    let snapshot = ProviderSnapshot(
+        kind: .claude,
+        plan: "Claude Team",
+        account: nil,
+        windows: [QuotaWindow(title: "5 小时", used: 40, limit: 100, resetAt: now.addingTimeInterval(3600))],
+        balances: [],
+        tokenUsage: nil,
+        requestCount: nil,
+        updatedAt: now,
+        message: nil
+    )
+
+    state.recordUsageSuccess(snapshot, now: now)
+    // 10 分钟冷却期内直接命中缓存，不重复请求
+    let throttled = try #require(state.cachedIfThrottled(now: now.addingTimeInterval(120)))
+    #expect(!throttled.isRateLimited)
+    #expect(throttled.quota.windows.first?.used == 40)
+
+    // 触发 429 后退避至少 15 分钟，并继续保留最近一次有效额度
+    let wait1 = state.recordRateLimit(retryAfterSeconds: nil, now: now.addingTimeInterval(700))
+    #expect(wait1 == 15 * 60)
+    let wait2 = state.recordRateLimit(retryAfterSeconds: nil, now: now.addingTimeInterval(700))
+    #expect(wait2 == 30 * 60)
+    let rlCached = try #require(state.cachedIfThrottled(now: now.addingTimeInterval(800)))
+    #expect(rlCached.isRateLimited)
+    #expect(rlCached.quota.windows.count == 1)
+
+    // 磁盘持久化：新建实例可恢复上次额度快照
+    let reloaded = ClaudeProvider.RuntimeState(cacheURL: tmp)
+    #expect(reloaded.lastKnownQuota()?.windows.first?.used == 40)
+}

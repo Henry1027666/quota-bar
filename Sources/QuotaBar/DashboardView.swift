@@ -794,7 +794,7 @@ private struct QuotaSetupHintCard: View {
     }
 
     private var command: String {
-        kind == .claude ? "claude login" : "gemini"
+        kind == .claude ? "claude auth login" : "gemini"
     }
 
     var body: some View {
@@ -857,8 +857,8 @@ private struct QuotaSetupHintCard: View {
     private var description: String {
         if kind == .claude {
             return L10n.text(
-                "当前仅检测到本地会话日志（如 Claude Desktop）。在终端运行一次 claude login 生成 OAuth 凭据后点击刷新，即可自动展示订阅限额与重置倒计时。",
-                "Only local session logs were found (e.g. from Claude Desktop). Run claude login once in Terminal and refresh to display live 5h/weekly quotas.",
+                "当前仅检测到本地会话日志（如 Claude Desktop）。在终端运行一次 claude auth login 生成 OAuth 凭据后点击刷新，即可自动展示订阅限额与重置倒计时。",
+                "Only local session logs were found (e.g. from Claude Desktop). Run claude auth login once in Terminal and refresh to display live 5h/weekly quotas.",
                 lang: appLanguage
             )
         }
