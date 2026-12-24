@@ -529,10 +529,8 @@ struct DashboardView: View {
         switch store.states[kind] {
         case .ready(let snapshot):
             if !snapshot.windows.isEmpty {
-                let preferred = snapshot.windows.filter { $0.title == "5 小时" || $0.title == "周限额" }
-                let windows = preferred.isEmpty ? snapshot.windows : preferred
                 HStack(spacing: 10) {
-                    ForEach(windows.prefix(2)) { window in
+                    ForEach(snapshot.windows.prefix(2)) { window in
                         QuotaRow(window: window, tint: kind.tint, compact: true)
                     }
                 }

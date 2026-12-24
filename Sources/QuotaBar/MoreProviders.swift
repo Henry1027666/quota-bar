@@ -190,10 +190,10 @@ struct KimiProvider: QuotaProvider {
     }
 
     /// Kimi 接口返回结构（实测）：
-    /// - 顶层 `usage`：每周重置的套餐额度（周限额），如 `{ "limit": 100, "used": 98, "resetTime": "下周一" }`
+    /// - 顶层 `usage`：周期性套餐额度（周/月限额），如 `{ "limit": 100, "used": 98, "resetTime": "下周一/下月" }`
     /// - `limits` 数组：各时间窗口，如 `[{ "window": {"duration": 300, "timeUnit": "TIME_UNIT_MINUTE"}, "detail": {"limit": 100, "used": 11, "resetTime": ...} }]`（300 分钟 → 5 小时）
     /// 注意：额度用满时接口可能不再返回 `detail.used`，只返回 `remaining`，需用 limit - remaining 推算。
-    /// 窗口标题从 window 的时长推断；顶层 usage 单独解析为「周限额」，与 limits 共存显示。
+    /// 窗口标题从 window 的时长推断；顶层 usage 单独解析为「周限额」或「月限额」（按 resetTime 距离推断），与 limits 共存显示。
     static func parseKimiWindows(_ body: [String: Any]) -> [QuotaWindow] {
         var windows: [QuotaWindow] = []
 
@@ -212,13 +212,15 @@ struct KimiProvider: QuotaProvider {
             }
         }
 
-        // 2) 顶层 usage：每周重置的套餐额度（周限额）。若 limits 中已含周限额则不重复添加。
-        if !windows.contains(where: { $0.title == "周限额" }),
-           let usage = body["usage"] as? [String: Any],
+        // 2) 顶层 usage：周期性套餐额度（周限额或月限额）。若 limits 中已含同周期窗口则不重复添加。
+        if let usage = body["usage"] as? [String: Any],
            let used = usedAmount(in: usage),
            let limit = Support.firstNumber(in: usage, keys: ["limit", "total"]), limit > 0 {
             let reset = Support.date(Support.firstValue(in: usage, keys: ["resetTime", "reset_time", "resets_at"]))
-            windows.append(QuotaWindow(title: "周限额", used: used, limit: limit, resetAt: reset))
+            let title = Self.periodicTitle(resetAt: reset)
+            if !windows.contains(where: { $0.title == title }) {
+                windows.append(QuotaWindow(title: title, used: used, limit: limit, resetAt: reset))
+            }
         }
 
         // 3) 兜底：以上结构都没有时，尝试通用解析
@@ -230,6 +232,14 @@ struct KimiProvider: QuotaProvider {
 
         var seen = Set<String>()
         return windows.filter { seen.insert("\($0.title)-\($0.resetAt?.timeIntervalSince1970 ?? 0)").inserted }
+    }
+
+    /// 顶层 usage 未携带 window 时长，按 resetTime 距离当前时间的远近推断周期：
+    /// 超过 10 天视为月限额，否则视为周限额；resetTime 缺失或已过期时默认周限额。
+    private static func periodicTitle(resetAt: Date?) -> String {
+        guard let resetAt else { return "周限额" }
+        let interval = resetAt.timeIntervalSince(Date())
+        return interval > 10 * 86_400 ? "月限额" : "周限额"
     }
 
     /// 从额度明细提取已用量：优先 used/usage；额度用满时接口可能只返回 remaining，此时用 limit - remaining 推算。

@@ -21,7 +21,7 @@ import Testing
 }
 
 @Test func kimiShowsWeeklyQuotaAlongsideFiveHourWindow() {
-    // 实测接口结构：顶层 usage 是周限额，limits 数组是 5 小时窗口，两者应同时显示。
+    // 顶层 usage 的 resetTime 已过期或在一周内时，仍应解析为周限额。
     let body: [String: Any] = [
         "usage": ["limit": 100, "used": 98, "resetTime": "2026-09-08T05:51:13Z"],
         "limits": [
@@ -35,6 +35,41 @@ import Testing
     #expect(windows.contains { $0.title == "周限额" && $0.used == 98 && $0.limit == 100 })
     #expect(windows.contains { $0.title == "5 小时" && $0.used == 50 && $0.limit == 100 })
     #expect(windows.count == 2)
+}
+
+@Test func kimiShowsMonthlyQuotaWhenResetIsFarEnough() {
+    // 顶层 usage 的 resetTime 超过 10 天后，应动态解析为月限额。
+    let reset = Date().addingTimeInterval(30 * 86_400)
+    let body: [String: Any] = [
+        "usage": ["limit": 100, "used": 98, "resetTime": ISO8601DateFormatter().string(from: reset)],
+        "limits": [
+            [
+                "window": ["duration": 300, "timeUnit": "TIME_UNIT_MINUTE"],
+                "detail": ["limit": 100, "used": 50, "resetTime": ISO8601DateFormatter().string(from: Date().addingTimeInterval(3_600))]
+            ]
+        ]
+    ]
+    let windows = KimiProvider.parseKimiWindows(body)
+    #expect(windows.contains { $0.title == "月限额" && $0.used == 98 && $0.limit == 100 })
+    #expect(windows.contains { $0.title == "5 小时" && $0.used == 50 && $0.limit == 100 })
+    #expect(windows.count == 2)
+}
+
+@Test func kimiDoesNotDuplicateMonthlyWindowFromLimits() {
+    // limits 数组已返回月限额时，顶层 usage 不再重复添加同周期窗口。
+    let reset = Date().addingTimeInterval(30 * 86_400)
+    let body: [String: Any] = [
+        "usage": ["limit": 100, "used": 98, "resetTime": ISO8601DateFormatter().string(from: reset)],
+        "limits": [
+            [
+                "window": ["duration": 1, "timeUnit": "TIME_UNIT_MONTH"],
+                "detail": ["limit": 100, "used": 20, "resetTime": ISO8601DateFormatter().string(from: reset)]
+            ]
+        ]
+    ]
+    let windows = KimiProvider.parseKimiWindows(body)
+    #expect(windows.map(\.title) == ["月限额"])
+    #expect(windows.first?.used == 20)
 }
 
 @Test func deepSeekParsesByApiKeyUsage() {
