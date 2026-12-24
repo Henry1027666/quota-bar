@@ -190,14 +190,25 @@ struct KimiProvider: QuotaProvider {
     }
 
     /// Kimi 接口返回结构（实测）：
-    /// - 顶层 `usage`：周期性套餐额度（周/月限额），如 `{ "limit": 100, "used": 98, "resetTime": "下周一/下月" }`
+    /// - `usages` 字典：明确的周期额度，如 `limit_5h` / `limit_week` / `limit_month_total` / `limit_month_code`，
+    ///   每项含 `used_ratio`（0~1）与 `reset_time`，是判断周期最可靠的数据源。
     /// - `limits` 数组：各时间窗口，如 `[{ "window": {"duration": 300, "timeUnit": "TIME_UNIT_MINUTE"}, "detail": {"limit": 100, "used": 11, "resetTime": ...} }]`（300 分钟 → 5 小时）
+    /// - 顶层 `usage`：周期性套餐额度（周/月限额），如 `{ "limit": 100, "used": 98, "resetTime": "下周一/下月" }`
     /// 注意：额度用满时接口可能不再返回 `detail.used`，只返回 `remaining`，需用 limit - remaining 推算。
-    /// 窗口标题从 window 的时长推断；顶层 usage 单独解析为「周限额」或「月限额」（按 resetTime 距离推断），与 limits 共存显示。
+    /// 解析优先级：usages → limits → 顶层 usage；同周期窗口不重复添加。
     static func parseKimiWindows(_ body: [String: Any]) -> [QuotaWindow] {
         var windows: [QuotaWindow] = []
 
-        // 1) limits 数组：具体时间窗口（300 分钟 → 5 小时等）
+        // 1) usages 字典：明确的周期额度（limit_5h / limit_week / limit_month_total 等）
+        let usageWindows: [QuotaWindow]
+        if let usages = body["usages"] as? [String: Any] {
+            usageWindows = Self.parseUsages(usages)
+            windows += usageWindows
+        } else {
+            usageWindows = []
+        }
+
+        // 2) limits 数组：具体时间窗口（300 分钟 → 5 小时等），补充 usages 未覆盖的窗口
         if let rows = body["limits"] as? [[String: Any]] {
             for row in rows {
                 let window = row["window"] as? [String: Any]
@@ -208,12 +219,15 @@ struct KimiProvider: QuotaProvider {
                 let timeUnit = Support.firstString(in: window ?? [:], keys: ["timeUnit", "time_unit"])?.lowercased() ?? ""
                 let title = Self.windowTitle(duration: duration, timeUnit: timeUnit)
                 let reset = Support.date(Support.firstValue(in: detail, keys: ["resetTime", "reset_time", "resets_at"]))
-                windows.append(QuotaWindow(title: title, used: used, limit: limit, resetAt: reset))
+                if !windows.contains(where: { $0.title == title }) {
+                    windows.append(QuotaWindow(title: title, used: used, limit: limit, resetAt: reset))
+                }
             }
         }
 
-        // 2) 顶层 usage：周期性套餐额度（周限额或月限额）。若 limits 中已含同周期窗口则不重复添加。
-        if let usage = body["usage"] as? [String: Any],
+        // 3) 顶层 usage：兜底周期性套餐额度，仅在 usages 未返回任何窗口时补充。
+        if usageWindows.isEmpty,
+           let usage = body["usage"] as? [String: Any],
            let used = usedAmount(in: usage),
            let limit = Support.firstNumber(in: usage, keys: ["limit", "total"]), limit > 0 {
             let reset = Support.date(Support.firstValue(in: usage, keys: ["resetTime", "reset_time", "resets_at"]))
@@ -223,7 +237,7 @@ struct KimiProvider: QuotaProvider {
             }
         }
 
-        // 3) 兜底：以上结构都没有时，尝试通用解析
+        // 4) 兜底：以上结构都没有时，尝试通用解析
         if windows.isEmpty {
             windows = Support.parseGenericWindows(body, preferredLabels: [
                 "five": "5 小时", "5h": "5 小时", "week": "周限额", "month": "月限额"
@@ -232,6 +246,34 @@ struct KimiProvider: QuotaProvider {
 
         var seen = Set<String>()
         return windows.filter { seen.insert("\($0.title)-\($0.resetAt?.timeIntervalSince1970 ?? 0)").inserted }
+    }
+
+    /// `usages` 字典键到窗口标题的映射，按优先级排列；同标题只取第一个命中的键。
+    /// 例如同时存在 limit_month_total 与 limit_month_code 时，优先展示 total。
+    private static let usageWindowKeys: [(key: String, title: String)] = [
+        ("limit_5h", "5 小时"),
+        ("limit_week", "周限额"),
+        ("limit_weekly", "周限额"),
+        ("limit_month_total", "月限额"),
+        ("limit_month_code", "月限额"),
+        ("limit_month", "月限额")
+    ]
+
+    /// 解析 usages 字典：used_ratio 为 0~1 的已用比例，统一转成百分比窗口。
+    private static func parseUsages(_ usages: [String: Any]) -> [QuotaWindow] {
+        var windows: [QuotaWindow] = []
+        var claimedTitles = Set<String>()
+        for (key, title) in usageWindowKeys {
+            guard !claimedTitles.contains(title),
+                  let row = usages[key] as? [String: Any],
+                  let ratio = Support.firstNumber(in: row, keys: ["used_ratio", "usedRatio"]),
+                  ratio.isFinite else { continue }
+            let reset = Support.date(Support.firstValue(in: row, keys: ["reset_time", "resetTime", "reset_at"]))
+            let used = min(max(ratio * 100, 0), 100)
+            windows.append(QuotaWindow(title: title, used: used, limit: 100, resetAt: reset))
+            claimedTitles.insert(title)
+        }
+        return windows
     }
 
     /// 顶层 usage 未携带 window 时长，按 resetTime 距离当前时间的远近推断周期：

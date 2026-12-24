@@ -72,6 +72,44 @@ import Testing
     #expect(windows.first?.used == 20)
 }
 
+@Test func kimiParsesUsagesDictionaryDirectly() {
+    // usages 字典明确给出 limit_5h 与 limit_month_total，应直接解析为 5 小时 + 月限额。
+    let body: [String: Any] = [
+        "usage": ["limit": "100", "remaining": "100", "resetTime": "2026-12-29T01:16:43Z"],
+        "limits": [
+            [
+                "window": ["duration": 300, "timeUnit": "TIME_UNIT_MINUTE"],
+                "detail": ["limit": "100", "used": "41", "remaining": "59", "resetTime": "2026-12-24T03:16:43Z"]
+            ]
+        ],
+        "usages": [
+            "limit_5h": ["used_ratio": 0.4142, "reset_time": "2026-12-24T03:16:42Z"],
+            "limit_month_total": ["used_ratio": 0.1103, "reset_time": "2027-01-12T00:00:00Z"]
+        ]
+    ]
+    let windows = KimiProvider.parseKimiWindows(body)
+    #expect(windows.map(\.title) == ["5 小时", "月限额"])
+    #expect(windows.first { $0.title == "5 小时" }?.used == 41.42)
+    #expect(windows.first { $0.title == "月限额" }?.used == 11.03)
+    #expect(windows.first { $0.title == "月限额" }?.limit == 100)
+    // 顶层 usage 与 limits 中的同周期窗口不再重复出现
+    #expect(windows.count == 2)
+}
+
+@Test func kimiPrefersMonthTotalOverMonthCode() {
+    // 同时存在 limit_month_total 与 limit_month_code 时，只展示一个月限额，且优先取 total。
+    let body: [String: Any] = [
+        "usages": [
+            "limit_5h": ["used_ratio": 0.5, "reset_time": "2026-12-24T03:16:42Z"],
+            "limit_month_total": ["used_ratio": 0.1103, "reset_time": "2027-01-12T00:00:00Z"],
+            "limit_month_code": ["used_ratio": 0.9999, "reset_time": "2027-01-12T00:00:00Z"]
+        ]
+    ]
+    let windows = KimiProvider.parseKimiWindows(body)
+    #expect(windows.map(\.title) == ["5 小时", "月限额"])
+    #expect(windows.first { $0.title == "月限额" }?.used == 11.03)
+}
+
 @Test func deepSeekParsesByApiKeyUsage() {
     // DeepSeek 用量页改版后的 by_api_key 接口结构（实测）：
     // summary → 充值余额/累计消费；amount → series[].buckets[].usage 逐日求和；
